@@ -1,0 +1,228 @@
+import { confirmation } from './confirmation.ts';
+import { file, formSource, isPreview, launch, preview } from './preview.ts';
+import { Socket } from 'node:net';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createHash, timingSafeEqual, createHmac } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { projects, recent, entry, refresh, discoveryError } from './catalog.ts';
+import {
+  type Room,
+  active,
+  create,
+  draft,
+  draftSkills,
+  open,
+  start,
+  Problem,
+  warm,
+} from './room.ts';
+import type { EventData } from '../shared.ts';
+
+const token = process.env.COCELL_WEB_TOKEN;
+if (!token || token.length < 16) throw new Error('Set COCELL_WEB_TOKEN (at least 16 characters)');
+const hash = (s: string) => createHash('sha256').update(s).digest();
+const sign = (expiry: string) =>
+  createHmac('sha256', token!)
+    .update('cocell-web/' + expiry)
+    .digest('hex');
+function authorized(req: IncomingMessage) {
+  const value = req.headers.cookie
+    ?.split(/; */)
+    .find((p) => p.startsWith('cocell_session='))
+    ?.slice('cocell_session='.length);
+  if (!value) return false;
+  const [expiry, signature] = value.split('.');
+  return (
+    !!signature &&
+    Number(expiry) > Date.now() &&
+    timingSafeEqual(hash(signature), hash(sign(expiry)))
+  );
+}
+const json = (res: ServerResponse, data: unknown, status = 200) => {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+};
+async function input(req: IncomingMessage, limit = 128 * 1024) {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const b of req) {
+    if ((size += b.length) > limit) throw new Problem('请求过大');
+    parts.push(b);
+  }
+  try {
+    return JSON.parse(Buffer.concat(parts).toString());
+  } catch {
+    throw new Problem('请求格式错误');
+  }
+}
+function events(res: ServerResponse, r: Room) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+  const push = (data: EventData) => {
+    if (res.writableLength > 4 * 1024 * 1024) {
+      res.destroy();
+      return;
+    }
+    res.write('data: ' + JSON.stringify(data) + '\n\n');
+    if (r.closed) res.end();
+  };
+  const heartbeat = setInterval(() => res.write('event: ping\ndata: 1\n\n'), 15000);
+  r.listeners.add(push);
+  res.once('close', () => {
+    r.listeners.delete(push);
+    clearInterval(heartbeat);
+  });
+  push({ ...r.snapshot(), reset: true });
+}
+async function handle(req: IncomingMessage, res: ServerResponse) {
+  if (isPreview(req)) return preview(req, res);
+  const url = new URL(req.url || '/', 'http://localhost');
+  const path = url.pathname;
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self' " +
+      formSource +
+      "; frame-src 'self' blob:; img-src 'self' data: blob:",
+  );
+  if (req.method === 'GET' && (path === '/' || /^\/assets\/[\w.-]+\.(js|css)$/.test(path))) {
+    const file = path === '/' ? '/index.html' : path;
+    const bytes = await readFile(new URL('../dist' + file, import.meta.url));
+    res.setHeader(
+      'Content-Type',
+      file.endsWith('.js')
+        ? 'text/javascript'
+        : file.endsWith('.css')
+          ? 'text/css'
+          : 'text/html; charset=utf-8',
+    );
+    res.end(bytes);
+    return;
+  }
+  if (req.method === 'POST' && req.headers['content-type'] !== 'application/json')
+    return json(res, {}, 415);
+  if (
+    ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'] || '') ||
+    (req.headers.origin && URL.parse(req.headers.origin)?.host !== req.headers.host)
+  )
+    return json(res, {}, 403);
+  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  const setCookie = (value: string) =>
+    res.setHeader(
+      'Set-Cookie',
+      'cocell_session=' +
+        value +
+        '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' +
+        (value ? 604800 : 0) +
+        secure,
+    );
+  if (req.method === 'POST' && path === '/api/login') {
+    const data = await input(req);
+    if (typeof data?.token !== 'string' || !timingSafeEqual(hash(data.token), hash(token!)))
+      return json(res, { error: '访问令牌不正确' }, 401);
+    const expiry = String(Date.now() + 604800000);
+    setCookie(expiry + '.' + sign(expiry));
+    return json(res, {});
+  }
+  if (!authorized(req))
+    return path === '/api/home' ? json(res, { login: true }) : json(res, { error: '请登录' }, 401);
+  if (req.method === 'GET' && (path === '/api/files' || path === '/api/file'))
+    return file(url, res);
+  if (req.method === 'GET' && path === '/api/home') {
+    const selectedId = url.searchParams.get('selected');
+    const selected = selectedId ? entry(selectedId) : undefined;
+    // The picker needs no chat history. Unscoped clients still get the global activity list.
+    const scoped = url.searchParams.get('view') === 'agent';
+    const device = scoped
+      ? url.searchParams.get('device') || selected?.target.split('/')[0]
+      : undefined;
+    const { rows, more } =
+      scoped && !device
+        ? { rows: [], more: false }
+        : recent(Number(url.searchParams.get('limit')) || 100, device || undefined);
+    if (
+      selected &&
+      (!scoped || device === selected.target.split('/')[0]) &&
+      !rows.some((e) => e.id === selected.id)
+    )
+      rows.push(selected);
+    const sessions = rows.map((e) => {
+      const r = active(e.id);
+      return { ...e, busy: !!r?.busy, waiting: !!r?.pending.size };
+    });
+    return json(res, { projects: projects(), sessions, more, discoveryError });
+  }
+  if (req.method === 'GET' && path === '/api/events') {
+    const r = active(url.searchParams.get('id') || '');
+    if (!r) return json(res, {}, 404);
+    return events(res, r);
+  }
+  if (req.method !== 'POST') return json(res, {}, 404);
+  const b = await input(req, path === '/api/send' || path === '/api/new' ? 2 << 20 : undefined);
+  if (path === '/api/project-preview' || path === '/api/project-confirm')
+    return json(res, await confirmation(b.id, b.ticket, path === '/api/project-confirm'));
+  if (path === '/api/service') return json(res, await launch(b.target, b.port));
+  if (path === '/api/logout') {
+    setCookie('');
+    return json(res, {});
+  }
+  if (path === '/api/refresh') {
+    await refresh();
+    return json(res, {});
+  }
+  if (path === '/api/new') return json(res, await create(b.target, b.agent, b));
+  if (path === '/api/draft') return json(res, await draft(b.target, b.agent));
+  if (path === '/api/skills' && !b.id) return json(res, draftSkills(b.target, b.agent));
+  if (path === '/api/history')
+    return json(res, await start(b.target, b.agent, 'list', undefined, b.cursor));
+  const e = typeof b.id === 'string' && entry(b.id);
+  if (!e) throw new Problem('找不到对话');
+  if (path === '/api/open') return json(res, (await open(e)).entry);
+  const r = active(e.id);
+  if (!r) throw new Problem('连接已断开，请重新打开对话');
+  switch (path) {
+    case '/api/skills':
+      return json(res, r.skills);
+    case '/api/options':
+      if (b.configId) await r.configure(b.configId, b.value);
+      return json(res, r.options);
+    case '/api/queue':
+      if (b.text !== undefined && (typeof b.text !== 'string' || !b.text.trim()))
+        throw new Problem('请填写消息');
+      r.queue(b.text?.trim());
+      break;
+    case '/api/send':
+      r.send(typeof b.text === 'string' ? b.text.trim() : b.text, b.image, b.file);
+      break;
+    case '/api/cancel':
+      await r.cancel();
+      break;
+    case '/api/answer':
+      if (!b.answer || typeof b.answer !== 'object' || !r.answer(b.question, b.answer))
+        throw new Problem('问题已失效');
+      break;
+    default:
+      return json(res, {}, 404);
+  }
+  json(res, {});
+}
+const server = createServer((req, res) => {
+  void handle(req, res).catch((err) => {
+    if (res.headersSent) {
+      res.end();
+      return;
+    }
+    json(
+      res,
+      { error: err instanceof Problem ? err.message : '请求失败，请稍后重试' },
+      err instanceof Problem ? 400 : 500,
+    );
+  });
+});
+server.on('upgrade', (req, socket, head) => {
+  if (isPreview(req) && socket instanceof Socket) void preview(req, socket, head);
+  else socket.destroy();
+});
+void refresh().then(warm);
+setInterval(() => void refresh().then(warm), 15000).unref();
+server.listen(Number(process.env.PORT || 7320), process.env.COCELL_WEB_BIND || '127.0.0.1');

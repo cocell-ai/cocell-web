@@ -1,3 +1,4 @@
+import { Service, openService } from './service';
 import { createPortal } from 'react-dom';
 import { localService } from '../shared';
 import { Code } from './controls';
@@ -5,8 +6,7 @@ import { useEffect, useRef, useState, useImperativeHandle, type Ref } from 'reac
 import {
   ChevronRight,
   ArrowLeft,
-  Download,
-  ExternalLink,
+  Bookmark,
   FileText,
   Folder,
   Globe,
@@ -18,8 +18,16 @@ import remarkGfm from 'remark-gfm';
 import './preview.css';
 
 type Entry = { name: string; directory: boolean; size: number };
-type View = { path: string; file: boolean };
-type Result = { entries?: Entry[]; text?: string; media?: string; type?: string; error?: string };
+type View = { path: string; file: boolean; line?: number };
+type Result = {
+  size?: number;
+  truncated?: boolean;
+  entries?: Entry[];
+  text?: string;
+  media?: string;
+  type?: string;
+  error?: string;
+};
 const types = new Map(
   Object.entries({
     png: 'image/png',
@@ -33,102 +41,59 @@ const types = new Map(
     webm: 'video/webm',
     mp3: 'audio/mpeg',
     wav: 'audio/wav',
+    ogg: 'audio/ogg',
+    m4a: 'audio/mp4',
+    flac: 'audio/flac',
+    mov: 'video/quicktime',
+    m4v: 'video/mp4',
+    bmp: 'image/bmp',
+    ico: 'image/x-icon',
   }),
 );
-// A fresh, host-bound ticket is submitted only on an explicit user gesture.
-export async function openService(target: string, url: URL) {
-  const tab = window.open('about:blank', '_blank');
-  if (tab) {
-    tab.opener = null;
-    tab.document.title = '沙箱服务预览';
-    tab.document.body.textContent = '正在连接沙箱服务…';
-  }
+export function fileLocation(href: string, base = '') {
+  const [path, fragment] = href.split('#');
+  const name = path.split('?')[0];
+  const suffix = /:(\d+)(?::\d+)?$/.exec(name);
+  const anchor = /^L(\d+)(?:C\d+|-L?\d+)?$/i.exec(fragment);
+  const line = Number(anchor?.[1] ?? suffix?.[1]) || undefined;
+  const parent = '/' + base.replace(/^\//, '').split('/').map(encodeURIComponent).join('/');
+  const url = new URL(name.slice(0, suffix?.index), new URL(parent, location.origin));
+  if (url.origin !== location.origin) throw Error('无效的文件路径');
+  const absolute = name.startsWith('/') || base.startsWith('/');
+  return { file: decodeURIComponent(url.pathname.slice(absolute ? 0 : 1)), line };
+}
+
+function favorites(target: string): string[] {
   try {
-    const r = await fetch('/api/service', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ target, port: Number(url.port || 80) }),
-      signal: AbortSignal.timeout(12000),
-    });
-    const grant = await r.json();
-    if (!r.ok) throw Error(grant.error || '连接失败，请重试');
-    if (tab?.closed) return;
-    const doc = tab?.document ?? document;
-    const form = doc.createElement('form');
-    form.method = 'post';
-    form.action = grant.action;
-    for (const [name, value] of [
-      ['ticket', grant.ticket],
-      ['path', url.pathname + url.search + url.hash],
-    ]) {
-      const input = doc.createElement('input');
-      input.type = 'hidden';
-      input.name = name;
-      input.value = value;
-      form.append(input);
-    }
-    doc.body.append(form);
-    form.submit();
-    form.remove();
-  } catch (e) {
-    const message = (e as Error).message;
-    if (tab && !tab.closed) tab.document.body.textContent = message;
-    else if (!tab) window.alert(message);
+    const paths = JSON.parse(localStorage.getItem('favorites/' + target) || '[]');
+    if (Array.isArray(paths)) return paths.filter((p) => typeof p === 'string');
+  } catch {
+    /* Private browsing may disable storage. */
   }
+  return [];
 }
-function Service({ target }: { target: string }) {
-  const [port, setPort] = useState('3000');
-  const valid =
-    /^\d+$/.test(port) &&
-    Number(port) > 0 &&
-    Number(port) <= 65535 &&
-    ![40000, 44772].includes(Number(port));
-  function launch(value: string) {
-    setPort(value);
-    void openService(target, new URL('http://localhost:' + value));
-  }
-  return (
-    <div className="service-form">
-      <Globe />
-      <h2>预览 Web 服务</h2>
-      <p>输入沙箱中正在运行的 HTTP 服务端口，或直接点击对话里的本地链接。</p>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (valid) launch(port);
-        }}
-      >
-        <label htmlFor="port">服务端口</label>
-        <input
-          id="port"
-          inputMode="numeric"
-          value={port}
-          onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
-        />
-        <div className="line">
-          {['3000', '5173', '8000', '8080'].map((p) => (
-            <button key={p} type="button" onClick={() => launch(p)}>
-              {p}
-            </button>
-          ))}
-        </div>
-        <button className="primary" disabled={!valid}>
-          打开预览 <ExternalLink />
-        </button>
-      </form>
-    </div>
-  );
-}
+
 export function Browser({
+  adminTarget,
   target,
   initial,
+  line,
   standalone,
 }: {
   target: string;
+  adminTarget?: string;
   initial?: string;
+  line?: number;
   standalone?: boolean;
 }) {
-  const [view, go] = useState<View>({ path: initial || '', file: !!initial });
+  const [view, go] = useState<View>({ path: initial || '', file: !!initial, line });
+  const [saved, setSaved] = useState(() => favorites(target));
+  const [saveError, setSaveError] = useState(false);
+  const history = useRef<View[]>([]);
+  function follow(next: View) {
+    history.current.push(view);
+    go(next);
+  }
   const [result, show] = useState<Result>({});
   const [raw, toggle] = useState(false);
   const [query, search] = useState('');
@@ -139,7 +104,8 @@ export function Browser({
     const controller = new AbortController();
     let blob = '';
     search('');
-    toggle(false);
+    toggle(!!view.line);
+    setSaveError(false);
     show({});
     async function load() {
       const r = await fetch(url, {
@@ -161,13 +127,13 @@ export function Browser({
       const type = types.get(ext);
       if (type) {
         blob = URL.createObjectURL(data.slice(0, data.size, type));
-        show({ media: blob, type });
+        show({ media: blob, type, size: data.size });
         return;
       }
-      if (data.size > 512 * 1024) throw Error('文本超过 512 KB，请下载查看');
-      const text = await data.text();
+      const limit = 1024 * 1024;
+      const text = await data.slice(0, limit).text();
       if (text.includes('\0')) throw Error('二进制文件，请下载查看');
-      if (!controller.signal.aborted) show({ text });
+      if (!controller.signal.aborted) show({ text, size: data.size, truncated: data.size > limit });
     }
     load().catch((e) => {
       if (!controller.signal.aborted) show({ error: e.message });
@@ -181,55 +147,112 @@ export function Browser({
   const md = ['md', 'mdx', 'markdown'].includes(ext);
   const html = ['html', 'htm'].includes(ext);
   const filtered = entries?.filter((x) => x.name.toLowerCase().includes(query.toLowerCase()));
+  const favorite = saved.includes(path);
+  function bookmark() {
+    const next = favorite ? saved.filter((p) => p !== path) : [path, ...saved];
+    try {
+      localStorage.setItem('favorites/' + target, JSON.stringify(next));
+      setSaved(next);
+      setSaveError(false);
+    } catch {
+      setSaveError(true);
+    }
+  }
+  const params = new URLSearchParams({ target, file: path });
+  if (view.line) params.set('line', String(view.line));
   return (
     <>
       <div className="filebar line">
         {path && (
           <button
             className="icon"
-            aria-label="上级目录"
+            aria-label={history.current.length ? '返回上一页' : '上级目录'}
             onClick={() =>
-              go({
-                path: path.startsWith('/') ? '' : path.split('/').slice(0, -1).join('/'),
-                file: false,
-              })
+              go(
+                history.current.pop() ?? {
+                  path: path.startsWith('/') ? '' : path.split('/').slice(0, -1).join('/'),
+                  file: false,
+                },
+              )
             }
           >
             <ArrowLeft />
           </button>
         )}
-        <button className="trail" onClick={() => go({ path: '', file: false })} title="回到根目录">
+        <button
+          className="trail"
+          onClick={() => {
+            history.current = [];
+            go({ path: '', file: false });
+          }}
+          title="回到根目录"
+        >
           <strong>{path.split('/').at(-1) || '项目根目录'}</strong>
-          {path && <small title={path}>{path}</small>}
+          {path && (
+            <small title={path}>
+              {path}
+              {view.line ? '#L' + view.line : ''}
+            </small>
+          )}
         </button>
-        {file && !standalone && (
-          <a
-            className="icon"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="独立打开"
-            title="独立打开"
-            href={'/?' + new URLSearchParams({ target, file: path })}
-          >
-            <ExternalLink />
-          </a>
+        {!file && (
+          <button className="icon" aria-label="刷新文件" onClick={() => go({ ...view })}>
+            <RefreshCw />
+          </button>
         )}
-        {file && (md || html) && (
-          <button onClick={() => toggle(!raw)}>{raw ? '阅读' : '源码'}</button>
-        )}
-        {file && (
-          <a className="icon" href={url + '&download=1'} download aria-label="下载">
-            <Download />
-          </a>
-        )}
-        <button className="icon" aria-label="刷新文件" onClick={() => go({ ...view })}>
-          <RefreshCw />
-        </button>
       </div>
+      {file && (
+        <div className="file-actions">
+          <button aria-pressed={favorite} title="收藏到当前浏览器" onClick={bookmark}>
+            <Bookmark />
+            {favorite ? '已收藏' : '收藏'}
+          </button>
+          {text !== undefined && (md || html) && !result.truncated && (
+            <button onClick={() => toggle(!raw)}>{raw ? '阅读模式' : '查看源码'}</button>
+          )}
+          <button onClick={() => go({ ...view })}>刷新</button>
+          <a href={url + '&download=1'} download>
+            下载
+          </a>
+          {!standalone && (
+            <a target="_blank" rel="noopener noreferrer" href={'/?' + params}>
+              独立打开 ↗
+            </a>
+          )}
+          {result.size !== undefined && <span>{result.size.toLocaleString()} 字节</span>}
+        </div>
+      )}
+      {saveError && <div role="alert">浏览器无法保存收藏</div>}
       <div className="file-content" key={path}>
+        {result.truncated && <p role="status">仅显示前 1 MiB 源码，可下载查看完整文件。</p>}
+        {!path && !query && saved.length > 0 && (
+          <div className="favorites">
+            <h3>本机收藏</h3>
+            {saved.map((p) => (
+              <button className="file-row" key={p} onClick={() => follow({ path: p, file: true })}>
+                <Bookmark />
+                <span title={p}>{p}</span>
+                <ChevronRight />
+              </button>
+            ))}
+          </div>
+        )}
         {error ? (
           <div role="alert">
             {error}
+            {adminTarget &&
+              adminTarget !== target &&
+              path.startsWith('/') &&
+              path.endsWith('/SKILL.md') && (
+                <a
+                  className="admin-link"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  href={'/?' + new URLSearchParams({ target: adminTarget, file: path })}
+                >
+                  在管理工作区查看 ↗
+                </a>
+              )}
             <button onClick={() => go({ ...view })}>重新加载</button>
           </div>
         ) : entries ? (
@@ -246,7 +269,7 @@ export function Browser({
                 className="file-row"
                 key={e.name}
                 onClick={() =>
-                  go({ path: path ? path + '/' + e.name : e.name, file: !e.directory })
+                  follow({ path: path ? path + '/' + e.name : e.name, file: !e.directory })
                 }
               >
                 {e.directory ? <Folder /> : <FileText />}
@@ -265,21 +288,46 @@ export function Browser({
           ) : type === 'application/pdf' ? (
             <iframe src={media} title="PDF 预览" />
           ) : type?.startsWith('video/') ? (
-            <video controls src={media} />
+            <video playsInline controls src={media} />
           ) : (
             <audio controls src={media} />
           )
         ) : text !== undefined ? (
-          md && !raw ? (
+          md && !raw && !result.truncated ? (
             <div className="markdown">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 components={{
-                  img: ({ alt }) => <i>{alt}</i>,
+                  img: ({ alt, src }) => {
+                    if (
+                      typeof src !== 'string' ||
+                      !src ||
+                      /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(src)
+                    )
+                      return <i>{alt}</i>;
+                    try {
+                      const { file } = fileLocation(src, path);
+                      if (
+                        types.get(file.split('.').at(-1)?.toLowerCase() || '')?.startsWith('image/')
+                      )
+                        return (
+                          <img
+                            loading="lazy"
+                            alt={alt || file}
+                            src={'/api/file?' + new URLSearchParams({ target, path: file })}
+                          />
+                        );
+                    } catch {
+                      /* An invalid inline image should not hide the document. */
+                    }
+                    return <i>{alt}</i>;
+                  },
                   pre: Code,
                   a: ({ children, href }) => {
                     if (!href) return <span>{children}</span>;
                     const service = localService(href);
+                    if (service && target === adminTarget)
+                      return <span title="管理工作区不提供本机服务预览">{children}</span>;
                     if (service)
                       return (
                         <a
@@ -306,18 +354,8 @@ export function Browser({
                         onClick={(e) => {
                           e.preventDefault();
                           try {
-                            const base = new URL(
-                              '/' + path.split('/').map(encodeURIComponent).join('/'),
-                              location.origin,
-                            );
-                            const next = new URL(href, base);
-                            if (next.origin === location.origin) {
-                              const absolute = href.startsWith('/') || path.startsWith('/');
-                              go({
-                                path: decodeURIComponent(next.pathname.slice(absolute ? 0 : 1)),
-                                file: true,
-                              });
-                            }
+                            const next = fileLocation(href, path);
+                            follow({ path: next.file, file: true, line: next.line });
                           } catch {
                             show({ error: '无效的文件路径' });
                           }
@@ -332,7 +370,7 @@ export function Browser({
                 {text}
               </ReactMarkdown>
             </div>
-          ) : html && !raw ? (
+          ) : html && !raw && !result.truncated ? (
             <iframe
               title="静态 HTML 预览"
               sandbox=""
@@ -342,7 +380,7 @@ export function Browser({
               }
             />
           ) : (
-            <Code source={text} language={ext} />
+            <Code source={text} language={ext} numbered line={view.line} />
           )
         ) : (
           <div className="empty">读取中…</div>
@@ -351,14 +389,17 @@ export function Browser({
     </>
   );
 }
-export type PreviewLocation = { file?: string };
+export type PreviewLocation = { file?: string; line?: number };
 export function Preview({
   target,
+  adminTarget,
   ref: control,
 }: {
   target: string;
+  adminTarget?: string;
   ref?: Ref<(location: PreviewLocation) => void>;
 }) {
+  const admin = target === adminTarget;
   const [initial, select] = useState<PreviewLocation>({});
   const ref = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<'files' | 'web'>();
@@ -375,8 +416,8 @@ export function Preview({
     <>
       <button
         className="icon"
-        aria-label="文件与服务预览"
-        title="文件与服务预览"
+        aria-label={admin ? '管理文件预览' : '文件与服务预览'}
+        title={admin ? '管理文件预览' : '文件与服务预览'}
         onClick={() => open({})}
       >
         <Folder />
@@ -394,33 +435,40 @@ export function Preview({
           }}
         >
           <div className="line preview-head">
-            <strong>{target}</strong>
+            {(['files', 'web'] as const)
+              .filter((k) => !admin || k === 'files')
+              .map((k) => (
+                <button aria-pressed={tab === k} key={k} onClick={() => setTab(k)}>
+                  {k === 'files' ? (
+                    <>
+                      <Folder />
+                      文件
+                    </>
+                  ) : (
+                    <>
+                      <Globe />
+                      Web 服务
+                    </>
+                  )}
+                </button>
+              ))}
+            <strong title={target}>{target}</strong>
             <button className="icon" aria-label="关闭预览" onClick={() => ref.current?.close()}>
               <X />
             </button>
           </div>
-          <div className="line preview-tabs">
-            {(['files', 'web'] as const).map((k) => (
-              <button aria-pressed={tab === k} key={k} onClick={() => setTab(k)}>
-                {k === 'files' ? (
-                  <>
-                    <Folder />
-                    文件
-                  </>
-                ) : (
-                  <>
-                    <Globe />
-                    Web 服务
-                  </>
-                )}
-              </button>
-            ))}
-          </div>
-          {tab === 'files' ? (
-            <Browser key={initial.file} target={target} initial={initial.file} />
-          ) : tab === 'web' ? (
-            <Service target={target} />
-          ) : null}
+          {tab && (
+            <div className="preview-files" hidden={tab !== 'files'}>
+              <Browser
+                key={JSON.stringify(initial)}
+                target={target}
+                adminTarget={adminTarget}
+                initial={initial.file}
+                line={initial.line}
+              />
+            </div>
+          )}
+          {tab === 'web' && <Service target={target} />}
         </dialog>,
         document.body,
       )}

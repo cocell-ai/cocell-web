@@ -11,22 +11,31 @@ import {
 } from 'react';
 import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
 import { ChevronDown, Copy, X } from 'lucide-react';
-import 'highlight.js/styles/github-dark.css';
+import 'highlight.js/styles/github.css';
 
 export function Code({
   children,
   source,
   language,
+  numbered,
+  line,
 }: {
   children?: ReactNode;
   source?: string;
   language?: string;
+  numbered?: boolean;
+  line?: number;
 }) {
   const code = isValidElement<{ children?: ReactNode; className?: string }>(children)
     ? children.props
     : undefined;
   const text = source ?? String(code?.children ?? '');
   const lang = language ?? code?.className?.replace(/^language-/, '');
+  const count = numbered ? text.split('\n', 30001).length : 0;
+  const selected = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    selected.current?.scrollIntoView({ block: 'center' });
+  }, [line, text]);
   const [html, setHtml] = useState('');
   const [label, setLabel] = useState('复制');
   useEffect(() => {
@@ -66,7 +75,22 @@ export function Code({
           {label}
         </button>
       </div>
-      <pre>{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}</pre>
+      <pre className={numbered ? 'numbered' : undefined}>
+        {count > 0 && count <= 30000 && (
+          <span aria-hidden="true" className="gutter">
+            {Array.from({ length: count }, (_, i) => i + 1).join('\n')}
+          </span>
+        )}
+        {line && line > 0 && line <= count && (
+          <span
+            className="selected-line"
+            aria-hidden="true"
+            ref={selected}
+            style={{ top: (line - 1) * 1.8 + 'em' }}
+          />
+        )}
+        {html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}
+      </pre>
     </div>
   );
 }
@@ -176,7 +200,9 @@ function ThoughtLevel({ option, onSelect }: SettingFieldProps) {
   }, [showRange]);
 
   if (!showRange) {
-    return <SelectField option={option} onSelect={onSelect} label="思考强度" format={thoughtLabel} />;
+    return (
+      <SelectField option={option} onSelect={onSelect} label="思考强度" format={thoughtLabel} />
+    );
   }
   const name = thoughtLabel(choices[index]?.name ?? '');
   return (

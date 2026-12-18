@@ -1,0 +1,190 @@
+.devices {
+  margin-top: 24px;
+  padding-bottom: 36px;
+}
+.devices .between {
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.devices a,
+.devices h2,
+.device-meta,
+.device-options > div,
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.devices a,
+.device-note,
+.device-meta,
+.device-options small,
+.devices dialog p {
+  color: var(--muted);
+  font-size: 14px;
+}
+.device-note {
+  margin: 0 0 22px;
+}
+.device-record {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: white;
+  margin: 12px 0;
+  overflow: hidden;
+}
+.device-toggle {
+  width: 100%;
+  text-align: left;
+  gap: 12px;
+  padding: 17px 14px;
+  justify-content: start;
+}
+.device-toggle strong {
+  display: block;
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device-toggle .grow {
+  min-width: 0;
+  flex: 1;
+}
+.device-meta {
+  font-size: 12px;
+  font-weight: 400;
+  margin-top: 3px;
+  gap: 4px;
+}
+.device-meta svg {
+  width: 14px;
+  height: 14px;
+}
+.device-toggle > svg {
+  color: var(--muted);
+}
+.device-toggle[aria-expanded='true'] {
+  background: #f9faf6;
+}
+.device-options {
+  border-top: 1px solid var(--line);
+  padding: 12px 12px 5px;
+}
+.device-options small {
+  display: block;
+  padding: 0 5px;
+  font-size: 12px;
+}
+.device-options > div {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0;
+}
+.device-options button {
+  font-size: 13px;
+  min-height: 44px;
+  padding: 8px 5px;
+}
+.devices .danger {
+  color: #a13125;
+}
+.devices dialog {
+  color: inherit;
+  background: var(--paper);
+  padding: 22px;
+  border-radius: 20px;
+  border: 0;
+  width: min(410px, 94vw);
+  box-shadow: 0 15px 70px #20251e24;
+  overflow-wrap: anywhere;
+}
+.devices dialog::backdrop {
+  background: #1f241e55;
+}
+.devices dialog h2 {
+  font-size: 19px;
+  margin-bottom: 18px;
+}
+.devices dialog p {
+  margin: 10px 0;
+  line-height: 1.65;
+}
+.devices dialog label,
+.project-create-form label {
+  display: block;
+  font-size: 13px;
+  margin-top: 14px;
+  color: var(--muted);
+}
+.devices dialog :is(input, select, textarea),
+.project-create-form input {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: white;
+  color: #212720;
+  font-size: 16px;
+  width: 100%;
+  display: block;
+  margin-top: 5px;
+}
+.devices dialog textarea {
+  font: 14px/1.5 monospace;
+  min-height: 92px;
+  resize: none;
+  word-break: break-all;
+}
+.devices button.copy-key {
+  background: var(--tint);
+  margin-top: 8px;
+  width: 100%;
+}
+.devices dialog code {
+  display: block;
+  padding: 10px;
+  background: var(--bg);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  font-size: 13px;
+}
+.dialog-actions {
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+.devices .destructive,
+.devices .destructive:hover {
+  background: #a13125;
+  color: white;
+}
+.project-create {
+  font-size: 13px;
+  margin: 0 8px;
+  justify-content: flex-start;
+  color: var(--accent);
+}
+.project-create-form {
+  padding: 0 12px 10px;
+}
+.project-create-form .dialog-actions {
+  margin-top: 8px;
+}
+.project-create-form button {
+  font-size: 13px;
+}
+.picker-manage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 22px;
+  padding: 13px 14px;
+  font-weight: 550;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.picker-manage:hover {
+  background: var(--tint);
+}
+.picker-manage svg:last-child {
+  margin-left: auto;
+}

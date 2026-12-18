@@ -16,7 +16,8 @@ import {
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
 import type { Entry, EventData, Question, Skill, TextAttachment } from '../shared.ts';
-import { cli, env, change, save, projects, entry, tracksExec } from './catalog.ts';
+import { cli, env, projects, tracksExec } from './catalog.ts';
+import { change, save, entry } from './storage.ts';
 
 export class Problem extends Error {}
 type Answer = {
@@ -97,7 +98,7 @@ export async function create(target: string, agent: string, first: FirstPrompt) 
   )
     throw new Problem('无效的对话设置');
   const id = first.requestId;
-  const existing = entry(id);
+  const existing = await entry(id);
   if (existing) {
     if (existing.target !== target || existing.agent !== agent) throw new Problem('重复请求');
     return existing;
@@ -174,9 +175,20 @@ export async function start(
       if (!init.agentCapabilities?.sessionCapabilities?.list)
         throw new Problem('该 Agent 不支持对话列表');
       const page = await api.request('session/list', { cwd, cursor }, deadline());
-      for (const s of page.sessions)
-        if (s.cwd === cwd)
-          save(target, cwd, agent, s.sessionId, s.title || '', Date.parse(s.updatedAt || '') || 0);
+      await Promise.all(
+        page.sessions
+          .filter((s) => s.cwd === cwd)
+          .map((s) =>
+            save(
+              target,
+              cwd,
+              agent,
+              s.sessionId,
+              s.title || '',
+              Date.parse(s.updatedAt || '') || 0,
+            ),
+          ),
+      );
       r.close();
       return { next: page.nextCursor };
     }
@@ -203,7 +215,7 @@ export async function start(
       const text = first.text.trim();
       worker.bind(
         r,
-        save(
+        await save(
           target,
           cwd,
           agent,
@@ -467,6 +479,9 @@ export class Room {
     )
       return false;
     this.pending.delete(id);
+    // ACP can finish a turn before an asynchronous form is answered.
+    // The live callback remains authoritative after the reducer clears pending.
+    if (!this.transcript.pending.some((q) => q.id === id)) this.apply(pending.q);
     pending.resolve(a);
     this.apply({
       type: 'resolved',

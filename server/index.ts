@@ -1,17 +1,11 @@
 import { file, formSource, isPreview, launch, preview } from './preview.ts';
+import { api as core, ApiError } from '@cocell/cli/api';
 import { Socket } from 'node:net';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import {
-  projects,
-  recent,
-  entry,
-  refresh,
-  discoveryError,
-  webLogins,
-  setCompleted,
-} from './catalog.ts';
+import { projects, refresh, discoveryError } from './catalog.ts';
+import { recent, entry, webLogins } from './storage.ts';
 import {
   type Room,
   active,
@@ -28,7 +22,7 @@ import type { EventData } from '../shared.ts';
 const token = process.env.COCELL_WEB_TOKEN;
 if (!token || token.length < 16) throw new Error('Set COCELL_WEB_TOKEN (at least 16 characters)');
 const hash = (s: string) => createHash('sha256').update(s).digest();
-const logins = webLogins(hash('cocell-web/key/' + token).toString('hex'));
+const logins = await webLogins(hash('cocell-web/key/' + token).toString('hex'));
 const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
 // Refresh the browser cookie on page visits. Server-side logins have no time limit.
 const cookieLifetime = 400 * 24 * 60 * 60;
@@ -59,8 +53,9 @@ function events(res: ServerResponse, r: Room, login: string) {
     res.write('data: ' + JSON.stringify(data) + '\n\n');
     if (r.closed) res.end();
   };
-  const heartbeat = setInterval(() => {
-    if (!logins.has(login)) return res.end();
+  const heartbeat = setInterval(async () => {
+    if (!(await logins.has(login).catch(() => false))) return res.end();
+    if (res.destroyed) return;
     res.write('event: ping\ndata: 1\n\n');
   }, 15000);
   r.listeners.add(push);
@@ -80,8 +75,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     'Content-Security-Policy',
     "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self' " +
       formSource +
-      "; frame-src 'self' blob:; img-src 'self' data: blob:",
+      "; frame-src 'self' blob:; img-src 'self' data: blob:; media-src 'self' blob:",
   );
+  if (path === '/apple-touch-icon.png' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const icon = await readFile(new URL('../dist/apple-touch-icon.png', import.meta.url));
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': icon.length });
+    res.end(icon);
+    return;
+  }
   if (req.method === 'GET' && (path === '/' || /^\/assets\/[\w.-]+\.(js|css)$/.test(path))) {
     const file = path === '/' ? '/index.html' : path;
     const bytes = await readFile(new URL('../dist' + file, import.meta.url));
@@ -122,19 +123,19 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (typeof data?.token !== 'string' || !timingSafeEqual(hash(data.token), hash(token!)))
       return json(res, { error: '访问令牌不正确' }, 401);
     const value = randomBytes(32).toString('hex');
-    logins.add(digest(value));
-    if (session) logins.revoke(digest(session));
+    await logins.add(digest(value), session ? digest(session) : undefined);
     setCookie(value);
     return json(res, {});
   }
-  if (!session || !logins.has(digest(session)))
+  if (!session || !(await logins.has(digest(session))))
     return path === '/api/home' ? json(res, { login: true }) : json(res, { error: '请登录' }, 401);
   if (req.method === 'GET' && (path === '/api/files' || path === '/api/file'))
     return file(url, res);
+  if (req.method === 'GET' && path === '/api/devices') return json(res, await core('devices'));
   if (req.method === 'GET' && path === '/api/home') {
     setCookie(session);
     const selectedId = url.searchParams.get('selected');
-    const selected = selectedId ? entry(selectedId) : undefined;
+    const selected = selectedId ? await entry(selectedId) : undefined;
     // The picker needs no chat history. Unscoped clients still get the global activity list.
     const scoped = url.searchParams.get('view') === 'agent';
     const device = scoped
@@ -143,7 +144,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const { rows, more } =
       scoped && !device
         ? { rows: [], more: false }
-        : recent(Number(url.searchParams.get('limit')) || 100, device || undefined);
+        : await recent(Number(url.searchParams.get('limit')) || 100, device || undefined);
     if (
       selected &&
       (!scoped || device === selected.target.split('/')[0]) &&
@@ -163,33 +164,62 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/api/send' || path === '/api/new' ? 2 << 20 : undefined);
-  if (path === '/api/project-status') {
-    if (typeof b?.target !== 'string' || typeof b.completed !== 'boolean')
-      throw new Problem('无效的项目状态');
-    try {
-      if (!(await setCompleted(b.target, b.completed))) throw new Problem('项目不存在');
-    } catch (error) {
-      if (error instanceof Problem) throw error;
-      throw new Problem('设备未确认项目状态，请刷新后检查');
+  const valid = (s: unknown): s is string =>
+    typeof s === 'string' && /^[\w.-]{1,64}$/.test(s) && s !== '.' && s !== '..';
+  if (path === '/api/device') {
+    if (!valid(b?.id)) throw new Problem('设备名仅支持字母、数字、点、下划线和短横线，最多 64 位');
+    const target = 'devices/' + b.id;
+    let result;
+    switch (b.action) {
+      case 'create':
+        result = await core('devices', 'POST', { id: b.id, role: b.role });
+        break;
+      case 'update':
+        result = await core(target, 'PATCH', { role: b.role });
+        break;
+      case 'rotate':
+        result = await core(target + '/rotate', 'POST');
+        break;
+      case 'revoke':
+        result = await core(target + '/token', 'DELETE');
+        break;
+      default:
+        throw new Problem('无效的设备操作');
     }
-    return json(res, {});
+    return json(res, result);
+  }
+  if (path === '/api/project-status') {
+    if (typeof b?.target !== 'string') throw new Problem('无效的项目');
+    const parts = b.target.split('/');
+    if (parts.length !== 2 || !parts.every(valid)) throw new Problem('无效的项目');
+    const action =
+      b.action ?? (typeof b.completed === 'boolean' ? (b.completed ? 'complete' : 'restore') : '');
+    if (!['create', 'complete', 'restore', 'archive'].includes(action))
+      throw new Problem('无效的项目操作');
+    const result =
+      action === 'create'
+        ? await core('projects', 'POST', { device: parts[0], name: parts[1] })
+        : await core('projects/' + b.target + '/' + action, 'POST');
+    return json(res, result);
   }
   if (path === '/api/service') return json(res, await launch(b.target, b.port));
   if (path === '/api/logout') {
-    logins.revoke(digest(session));
+    await logins.revoke(digest(session));
     setCookie('');
     return json(res, {});
   }
   if (path === '/api/refresh') {
     await refresh();
-    return json(res, {});
+    return json(res, {
+      status: b?.target ? projects().find((p) => p.target === b.target)?.status : undefined,
+    });
   }
   if (path === '/api/new') return json(res, await create(b.target, b.agent, b));
   if (path === '/api/draft') return json(res, await draft(b.target, b.agent));
   if (path === '/api/skills' && !b.id) return json(res, draftSkills(b.target, b.agent));
   if (path === '/api/history')
     return json(res, await start(b.target, b.agent, 'list', undefined, b.cursor));
-  const e = typeof b.id === 'string' && entry(b.id);
+  const e = typeof b.id === 'string' && (await entry(b.id));
   if (!e) throw new Problem('找不到对话');
   if (path === '/api/open') return json(res, (await open(e)).entry);
   const r = active(e.id);
@@ -222,6 +252,21 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 }
 const server = createServer((req, res) => {
   void handle(req, res).catch((err) => {
+    if (err instanceof ApiError) {
+      const message =
+        err.message === 'Device exists'
+          ? '设备名称已存在'
+          : err.message === 'Device offline'
+            ? '设备已离线'
+            : err.message === 'Lifecycle unavailable'
+              ? '设备尚未启用项目管理'
+              : err.status === 409
+                ? '操作未完成，请刷新检查设备和项目状态'
+                : err.status === 403
+                  ? '当前身份无权执行此操作'
+                  : 'CoCell 服务暂时不可用，请刷新核对结果';
+      return json(res, { error: message }, err.status === 401 ? 502 : err.status);
+    }
     if (res.headersSent) {
       res.end();
       return;

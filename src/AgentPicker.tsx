@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { ChevronRight, LogOut, RefreshCw, Server } from 'lucide-react';
+import { ChevronRight, LogOut, RefreshCw, Server, Settings2 } from 'lucide-react';
 import type { Project } from '../shared.ts';
 
 export const deviceOf = (target: string) => target.split('/')[0];
@@ -8,8 +8,10 @@ export const deviceName = (id: string) =>
   id.length <= 2 ? id.toUpperCase() : id[0].toUpperCase() + id.slice(1);
 
 export function route(hash: string) {
-  const match = /^agent\/([\w.-]+)(\/new)?$/.exec(hash);
-  if (match) return { device: match[1], create: !!match[2], session: '' };
+  if (hash === 'devices') return { device: '', create: false, session: '', admin: false };
+  const match = /^agent\/([\w.-]+)(\/new|\/admin)?$/.exec(hash);
+  if (match)
+    return { device: match[1], create: !!match[2], admin: match[2] === '/admin', session: '' };
   return { device: '', create: false, session: hash === 'new' ? '' : hash };
 }
 
@@ -38,7 +40,7 @@ export function AgentPicker({
   for (const [id, items] of groups) {
     const count = items.filter((p) => p.online).length;
     const title = deviceName(id);
-    const visible = items.filter((p) => p.status !== 'archived');
+    const visible = items.filter((p) => !p.admin && p.status !== 'archived');
     const summary = visible
       .slice(0, 3)
       .map((p) => p.target)
@@ -53,7 +55,8 @@ export function AgentPicker({
           <small>
             {visible.length} 个项目{summary && ' · ' + summary}
             {visible.length > 3 && ' …'}
-            {items.length > visible.length && ' · 已归档 ' + (items.length - visible.length)}
+            {items.some((p) => p.status === 'archived') &&
+              ' · 已归档 ' + items.filter((p) => p.status === 'archived').length}
           </small>
         </div>
         <span className="device-status">
@@ -87,6 +90,11 @@ export function AgentPicker({
           {offline}
         </details>
       )}
+      <a className="picker-manage" href="#devices">
+        <Settings2 />
+        设备管理
+        <ChevronRight />
+      </a>
       <button className="picker-logout" onClick={logout}>
         <LogOut />
         退出登录

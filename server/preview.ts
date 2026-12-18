@@ -56,11 +56,12 @@ export async function file(url: URL, res: ServerResponse) {
       break;
     }
   }
-  const host = !binding && hasCommand(target, 'cocell-read');
+  const reader = project.admin ? 'cocell-admin-read' : 'cocell-read';
+  const host = !binding && hasCommand(target, reader);
   const absolute = path.startsWith('/');
 
   const list = url.pathname === '/api/files';
-  if (absolute && (!host || !path.startsWith('/tmp/') || list))
+  if (absolute && (!host || list || (!project.admin && !path.startsWith('/tmp/'))))
     throw new Problem('无法浏览此绝对路径，请选择项目内的文件');
   if (
     (!list && !path) ||
@@ -79,7 +80,7 @@ export async function file(url: URL, res: ServerResponse) {
     try {
       const { stdout } = await promisify(execFile)(
         cli,
-        ['exec', target, '--', 'cocell-read', list ? 'list' : 'read', path || '.'],
+        ['exec', target, '--', reader, list ? 'list' : 'read', path || '.'],
         { env, encoding: 'buffer', signal: controller.signal, timeout: 20000, maxBuffer: 12 << 20 },
       );
       if (list && !Array.isArray(JSON.parse(stdout.toString()))) throw new Error();
@@ -90,7 +91,9 @@ export async function file(url: URL, res: ServerResponse) {
       throw new Problem(
         (e as { code?: number }).code === 4
           ? '文件超过 12 MB 或目录条目过多'
-          : '读取失败，请检查文件是否存在、归属和访问权限',
+          : project.admin
+            ? '仅可预览管理工作区文件和已安装的 SKILL.md'
+            : '读取失败，请检查文件是否存在、归属和访问权限',
       );
     }
   }

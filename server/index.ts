@@ -13,7 +13,7 @@ import {
   draft,
   draftSkills,
   open,
-  start,
+  history,
   Problem,
   warm,
 } from './room.ts';
@@ -217,8 +217,19 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (path === '/api/new') return json(res, await create(b.target, b.agent, b));
   if (path === '/api/draft') return json(res, await draft(b.target, b.agent));
   if (path === '/api/skills' && !b.id) return json(res, draftSkills(b.target, b.agent));
-  if (path === '/api/history')
-    return json(res, await start(b.target, b.agent, 'list', undefined, b.cursor));
+  if (path === '/api/history/list' || path === '/api/history') {
+    const ids = path === '/api/history' ? b?.ids : undefined;
+    if (
+      path === '/api/history' &&
+      (!Array.isArray(ids) ||
+        !ids.length ||
+        !ids.every((id) => typeof id === 'string' && id.length))
+    )
+      throw new Problem('请勾选要同步的对话');
+    if (b?.cursor !== undefined && typeof b.cursor !== 'string')
+      throw new Problem('无效的分页参数');
+    return json(res, await history(b?.target, b?.agent, b?.cursor, ids));
+  }
   const e = typeof b.id === 'string' && (await entry(b.id));
   if (!e) throw new Problem('找不到对话');
   if (path === '/api/open') return json(res, (await open(e)).entry);

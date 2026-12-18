@@ -17,7 +17,7 @@ import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
 import type { Entry, EventData, Question, Skill, TextAttachment } from '../shared.ts';
 import { cli, env, projects, tracksExec } from './catalog.ts';
-import { change, save, entry } from './storage.ts';
+import { change, save, entry, indexedSessions } from './storage.ts';
 
 export class Problem extends Error {}
 type Answer = {
@@ -38,9 +38,7 @@ export function open(e: Entry) {
   if (!loading.has(e.id))
     loading.set(
       e.id,
-      start(e.target, e.agent, 'load', e)
-        .then((r) => r as Room)
-        .finally(() => loading.delete(e.id)),
+      start(e.target, e.agent, e).finally(() => loading.delete(e.id)),
     );
   return loading.get(e.id)!;
 }
@@ -106,8 +104,8 @@ export async function create(target: string, agent: string, first: FirstPrompt) 
   if (!creating.has(id)) {
     creating.set(
       id,
-      start(target, agent, 'new', undefined, undefined, first)
-        .then((room) => (room as Room).entry)
+      start(target, agent, undefined, first)
+        .then((room) => room.entry)
         .finally(() => creating.delete(id)),
     );
   }
@@ -151,14 +149,48 @@ export function draftSkills(target: string, agent: string) {
   );
 }
 
-export async function start(
-  target: string,
-  agent: string,
-  mode: 'new' | 'load' | 'list',
-  e?: Entry,
-  cursor?: string,
-  first?: FirstPrompt,
-) {
+// Re-read the requested page on confirmation. Never trust browser-supplied paths or titles.
+export async function history(target: string, agent: string, cursor?: string, ids?: string[]) {
+  const project = projects().find((p) => p.target === target);
+  if (!project?.online || !project.agents.includes(agent)) throw new Problem('项目或工具不可用');
+  const { cwd } = project;
+  const worker = acquire(target, agent);
+  try {
+    const init = await worker.ready;
+    if (!init.agentCapabilities?.sessionCapabilities?.list)
+      throw new Problem('该工具不支持对话列表');
+    const page = await worker.conn.agent.request('session/list', { cwd, cursor }, deadline());
+    const items = page.sessions
+      .filter((s) => s.cwd === cwd)
+      .map((s) => ({
+        sid: s.sessionId,
+        title: (s.title || '').slice(0, 120),
+        updated: Date.parse(s.updatedAt || '') || 0,
+      }));
+    if (ids) {
+      const selected = new Set(ids);
+      const rows = items.filter((s) => selected.has(s.sid));
+      if (rows.length !== selected.size || !rows.length)
+        throw new Problem('列表已变化，请重新选择对话');
+      await Promise.all(rows.map((s) => save(target, cwd, agent, s.sid, s.title, s.updated)));
+      return { count: rows.length };
+    }
+    const indexed = await indexedSessions(
+      target,
+      cwd,
+      agent,
+      items.map((s) => s.sid),
+    );
+    return {
+      sessions: items.map((s) => ({ ...s, indexed: indexed.has(s.sid) })),
+      next: page.nextCursor,
+    };
+  } finally {
+    if (!worker.key) worker.close();
+  }
+}
+
+async function start(target: string, agent: string, e?: Entry, first?: FirstPrompt) {
   const project = projects().find((p) => p.target === target);
   if (!project?.online) throw new Problem('项目离线，请刷新后再试');
   if (!project.agents.includes(agent)) throw new Problem('项目未注册该 ACP 命令');
@@ -171,27 +203,6 @@ export async function start(
     r.image = !!init.agentCapabilities?.promptCapabilities?.image;
     const api = worker.conn.agent;
     const cwd = project.cwd;
-    if (mode === 'list') {
-      if (!init.agentCapabilities?.sessionCapabilities?.list)
-        throw new Problem('该 Agent 不支持对话列表');
-      const page = await api.request('session/list', { cwd, cursor }, deadline());
-      await Promise.all(
-        page.sessions
-          .filter((s) => s.cwd === cwd)
-          .map((s) =>
-            save(
-              target,
-              cwd,
-              agent,
-              s.sessionId,
-              s.title || '',
-              Date.parse(s.updatedAt || '') || 0,
-            ),
-          ),
-      );
-      r.close();
-      return { next: page.nextCursor };
-    }
     const mcpServers = projectMcpServers(target, cwd);
     if (e) {
       if (!init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持历史回放');

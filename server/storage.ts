@@ -40,6 +40,12 @@ export async function recent(limit: number, device?: string) {
     ORDER BY web_sessions.updated DESC,id LIMIT ${size + 1}`;
   return { rows: rows.slice(0, size), more: rows.length > size && size < 5000 };
 }
+export async function indexedSessions(target: string, cwd: string, agent: string, ids: string[]) {
+  if (!ids.length) return new Set<string>();
+  const rows = await sql<{ sid: string }[]>`SELECT sid FROM web_sessions WHERE target=${target}
+    AND cwd=${cwd} AND agent=${agent} AND sid IN ${sql(ids)}`;
+  return new Set(rows.map((row) => row.sid));
+}
 export async function entry(id: string): Promise<Entry | undefined> {
   const [row] = await sql<Entry[]>`SELECT ${fields} FROM web_sessions WHERE id=${id}`;
   return row;

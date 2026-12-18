@@ -75,8 +75,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     'Content-Security-Policy',
     "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self' " +
       formSource +
-      "; frame-src 'self' blob:; img-src 'self' data: blob:",
+      "; frame-src 'self' blob:; img-src 'self' data: blob:; media-src 'self' blob:",
   );
+  if (path === '/apple-touch-icon.png' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const icon = await readFile(new URL('../dist/apple-touch-icon.png', import.meta.url));
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': icon.length });
+    res.end(icon);
+    return;
+  }
   if (req.method === 'GET' && (path === '/' || /^\/assets\/[\w.-]+\.(js|css)$/.test(path))) {
     const file = path === '/' ? '/index.html' : path;
     const bytes = await readFile(new URL('../dist' + file, import.meta.url));

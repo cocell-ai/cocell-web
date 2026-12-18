@@ -479,6 +479,9 @@ export class Room {
     )
       return false;
     this.pending.delete(id);
+    // ACP can finish a turn before an asynchronous form is answered.
+    // The live callback remains authoritative after the reducer clears pending.
+    if (!this.transcript.pending.some((q) => q.id === id)) this.apply(pending.q);
     pending.resolve(a);
     this.apply({
       type: 'resolved',

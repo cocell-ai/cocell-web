@@ -35,6 +35,7 @@ import '@cocell/acp-chat/style.css';
 import type { Entry, Project, Recent, Message, EventData, State } from '../shared.ts';
 import { Ask } from './forms.tsx';
 import './style.css';
+import './reading.css';
 
 type Home = {
   more: boolean;
@@ -354,7 +355,7 @@ function Chat({
             if (e.button === 1) follow(e);
           }}
         >
-          {!items.length && !status && (
+          {!items.length && !state.questions.length && !status && (
             <div className="empty">
               <Mark />
               <h2>{label(entry.agent)}</h2>
@@ -378,8 +379,19 @@ function Chat({
           )}
           <div className="acp-chat transcript">
             <Transcript items={items.slice(-limit)} pending={state.questions} />
+            {state.questions.map((q) => (
+              <Ask
+                key={q.id}
+                disabled={!!status}
+                q={q}
+                reply={async (answer) => {
+                  await api('answer', { id, question: q.id, answer });
+                  onChange();
+                }}
+              />
+            ))}
           </div>
-          {state.busy && (
+          {state.busy && !state.questions.length && (
             <small className="line">
               <LoaderCircle className="spin" /> 正在生成
             </small>
@@ -394,16 +406,6 @@ function Chat({
         )}
         {status && <small>{status}</small>}
         {(error || state.error) && <div role="alert">{error || state.error}</div>}
-        {state.questions[0] && !status && (
-          <Ask
-            key={state.questions[0].id}
-            q={state.questions[0]}
-            reply={async (answer) => {
-              await api('answer', { id, question: state.questions[0].id, answer });
-              onChange();
-            }}
-          />
-        )}
         <Composer
           entry={entry}
           state={state}

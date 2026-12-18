@@ -200,7 +200,7 @@ function previewError(res: ServerResponse, code: number, port?: number) {
     ? '请回到原对话，重新点击服务链接。临时地址只能在授权的浏览器中使用。'
     : '请确认服务已在沙箱内启动，并监听 ' +
       (port ? '端口 ' + port : '指定端口') +
-      '。Agent 容器与沙箱只共享文件，请让 Agent 用 cellbox exec 在沙箱中启动服务。';
+      '。Agent 容器与沙箱只共享文件，请让 Agent 通过 Cellbox MCP 的 command_run 在沙箱中启动服务。';
   res.writeHead(code, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',

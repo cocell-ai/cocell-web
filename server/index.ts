@@ -1,10 +1,17 @@
-import { confirmation } from './confirmation.ts';
 import { file, formSource, isPreview, launch, preview } from './preview.ts';
 import { Socket } from 'node:net';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createHash, timingSafeEqual, createHmac } from 'node:crypto';
+import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { projects, recent, entry, refresh, discoveryError } from './catalog.ts';
+import {
+  projects,
+  recent,
+  entry,
+  refresh,
+  discoveryError,
+  webLogins,
+  setCompleted,
+} from './catalog.ts';
 import {
   type Room,
   active,
@@ -21,23 +28,10 @@ import type { EventData } from '../shared.ts';
 const token = process.env.COCELL_WEB_TOKEN;
 if (!token || token.length < 16) throw new Error('Set COCELL_WEB_TOKEN (at least 16 characters)');
 const hash = (s: string) => createHash('sha256').update(s).digest();
-const sign = (expiry: string) =>
-  createHmac('sha256', token!)
-    .update('cocell-web/' + expiry)
-    .digest('hex');
-function authorized(req: IncomingMessage) {
-  const value = req.headers.cookie
-    ?.split(/; */)
-    .find((p) => p.startsWith('cocell_session='))
-    ?.slice('cocell_session='.length);
-  if (!value) return false;
-  const [expiry, signature] = value.split('.');
-  return (
-    !!signature &&
-    Number(expiry) > Date.now() &&
-    timingSafeEqual(hash(signature), hash(sign(expiry)))
-  );
-}
+const logins = webLogins(hash('cocell-web/key/' + token).toString('hex'));
+const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
+// Refresh the browser cookie on page visits. Server-side logins have no time limit.
+const cookieLifetime = 400 * 24 * 60 * 60;
 const json = (res: ServerResponse, data: unknown, status = 200) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));
@@ -55,7 +49,7 @@ async function input(req: IncomingMessage, limit = 128 * 1024) {
     throw new Problem('请求格式错误');
   }
 }
-function events(res: ServerResponse, r: Room) {
+function events(res: ServerResponse, r: Room, login: string) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
   const push = (data: EventData) => {
     if (res.writableLength > 4 * 1024 * 1024) {
@@ -65,7 +59,10 @@ function events(res: ServerResponse, r: Room) {
     res.write('data: ' + JSON.stringify(data) + '\n\n');
     if (r.closed) res.end();
   };
-  const heartbeat = setInterval(() => res.write('event: ping\ndata: 1\n\n'), 15000);
+  const heartbeat = setInterval(() => {
+    if (!logins.has(login)) return res.end();
+    res.write('event: ping\ndata: 1\n\n');
+  }, 15000);
   r.listeners.add(push);
   res.once('close', () => {
     r.listeners.delete(push);
@@ -106,6 +103,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     (req.headers.origin && URL.parse(req.headers.origin)?.host !== req.headers.host)
   )
     return json(res, {}, 403);
+  const session = req.headers.cookie
+    ?.split(/; */)
+    .find((p) => p.startsWith('cocell_session='))
+    ?.slice('cocell_session='.length);
   const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
   const setCookie = (value: string) =>
     res.setHeader(
@@ -113,22 +114,25 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       'cocell_session=' +
         value +
         '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' +
-        (value ? 604800 : 0) +
+        (value ? cookieLifetime : 0) +
         secure,
     );
   if (req.method === 'POST' && path === '/api/login') {
     const data = await input(req);
     if (typeof data?.token !== 'string' || !timingSafeEqual(hash(data.token), hash(token!)))
       return json(res, { error: '访问令牌不正确' }, 401);
-    const expiry = String(Date.now() + 604800000);
-    setCookie(expiry + '.' + sign(expiry));
+    const value = randomBytes(32).toString('hex');
+    logins.add(digest(value));
+    if (session) logins.revoke(digest(session));
+    setCookie(value);
     return json(res, {});
   }
-  if (!authorized(req))
+  if (!session || !logins.has(digest(session)))
     return path === '/api/home' ? json(res, { login: true }) : json(res, { error: '请登录' }, 401);
   if (req.method === 'GET' && (path === '/api/files' || path === '/api/file'))
     return file(url, res);
   if (req.method === 'GET' && path === '/api/home') {
+    setCookie(session);
     const selectedId = url.searchParams.get('selected');
     const selected = selectedId ? entry(selectedId) : undefined;
     // The picker needs no chat history. Unscoped clients still get the global activity list.
@@ -155,14 +159,24 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'GET' && path === '/api/events') {
     const r = active(url.searchParams.get('id') || '');
     if (!r) return json(res, {}, 404);
-    return events(res, r);
+    return events(res, r, digest(session));
   }
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/api/send' || path === '/api/new' ? 2 << 20 : undefined);
-  if (path === '/api/project-preview' || path === '/api/project-confirm')
-    return json(res, await confirmation(b.id, b.ticket, path === '/api/project-confirm'));
+  if (path === '/api/project-status') {
+    if (typeof b?.target !== 'string' || typeof b.completed !== 'boolean')
+      throw new Problem('无效的项目状态');
+    try {
+      if (!(await setCompleted(b.target, b.completed))) throw new Problem('项目不存在');
+    } catch (error) {
+      if (error instanceof Problem) throw error;
+      throw new Problem('设备未确认项目状态，请刷新后检查');
+    }
+    return json(res, {});
+  }
   if (path === '/api/service') return json(res, await launch(b.target, b.port));
   if (path === '/api/logout') {
+    logins.revoke(digest(session));
     setCookie('');
     return json(res, {});
   }

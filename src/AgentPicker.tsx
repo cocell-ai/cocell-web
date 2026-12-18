@@ -38,7 +38,8 @@ export function AgentPicker({
   for (const [id, items] of groups) {
     const count = items.filter((p) => p.online).length;
     const title = deviceName(id);
-    const summary = items
+    const visible = items.filter((p) => p.status !== 'archived');
+    const summary = visible
       .slice(0, 3)
       .map((p) => p.target)
       .join(' · ');
@@ -50,8 +51,9 @@ export function AgentPicker({
         <div className="grow">
           <strong>{title}</strong>
           <small>
-            {items.length} 个项目 · {summary}
-            {items.length > 3 && ' …'}
+            {visible.length} 个项目{summary && ' · ' + summary}
+            {visible.length > 3 && ' …'}
+            {items.length > visible.length && ' · 已归档 ' + (items.length - visible.length)}
           </small>
         </div>
         <span className="device-status">

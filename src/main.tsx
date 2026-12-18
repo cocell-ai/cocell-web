@@ -135,16 +135,10 @@ function Chat({
   const scroll = useRef<HTMLDivElement>(null);
   const sticky = useRef(true);
   const { id } = entry;
-  const [ticket, setTicket] = useState('');
   const preview = useRef<(location: PreviewLocation) => void>(null);
   function follow(e: React.MouseEvent<HTMLElement>) {
     const href = (e.target as Element).closest('a')?.getAttribute('href');
     if (!href || !preview.current) return;
-    if (href.startsWith('#project-confirm/')) {
-      e.preventDefault();
-      if (e.type === 'click') setTicket(href.slice('#project-confirm/'.length));
-      return;
-    }
     const service = localService(href);
     if (service) {
       e.preventDefault();
@@ -319,7 +313,6 @@ function Chat({
   }, [items, state]);
   return (
     <section className="chat" inert={drawer}>
-      {ticket && <ConfirmProject id={id} ticket={ticket} close={() => setTicket('')} />}
       <header>
         <button aria-label="打开导航" className="mobile icon" onClick={back}>
           <Menu />
@@ -423,83 +416,11 @@ function Chat({
     </section>
   );
 }
-type ProjectPlan = {
-  target: string;
-  existing?: boolean;
-  online?: boolean;
-  accepted?: boolean;
-  remote?: boolean;
-};
-function ConfirmProject({ id, ticket, close }: { id: string; ticket: string; close: () => void }) {
-  const modal = useRef<HTMLDialogElement>(null);
-  const [plan, setPlan] = useState<ProjectPlan>();
-  const [error, fail] = useState('');
-  const [pending, wait] = useState(false);
-  useEffect(() => {
-    modal.current?.showModal();
-    const controller = new AbortController();
-    void api<ProjectPlan>(
-      'project-preview',
-      { id, ticket },
-      AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-    )
-      .then(setPlan)
-      .catch((e) => {
-        if (!controller.signal.aborted) fail(e.message);
-      });
-    return () => controller.abort();
-  }, [id, ticket]);
-  async function submit() {
-    wait(true);
-    fail('');
-    try {
-      setPlan(await api<ProjectPlan>('project-confirm', { id, ticket }));
-    } catch (e) {
-      fail((e as Error).message);
-    } finally {
-      wait(false);
-    }
-  }
-  const ready = plan && !plan.existing && !plan.accepted;
-  return (
-    <dialog className="settings" ref={modal} aria-label="确认创建项目" onClose={close}>
-      <div className="create-confirm">
-        <h3>
-          {plan?.accepted ? '已提交创建请求' : plan?.existing ? '项目已注册' : '确认创建项目'}
-        </h3>
-        {plan && <strong>{plan.target}</strong>}
-        {!plan && !error && <p>正在核对创建预览…</p>}
-        {ready && (
-          <p>
-            {plan.remote
-              ? '将创建独立 Box 和存储卷，重启当前 Agent 和共享 Web。'
-              : '将在本机创建项目目录并重启当前 Agent，私有临时文件会被清理。'}
-            新项目为空，不会复制当前工作区。
-          </p>
-        )}
-        {plan?.accepted && (
-          <p>请稍后刷新项目列表。重启期间可能短暂断开，如未出现请用管理 Skill 检查状态。</p>
-        )}
-        {plan?.existing && <p>{plan.online ? '项目在线。' : '项目当前离线。'}</p>}
-        {error && <div role="alert">{error}</div>}
-        <div className="line">
-          <button disabled={pending} onClick={close}>
-            {ready ? '取消' : '关闭'}
-          </button>
-          {ready && (
-            <button className="primary" disabled={pending} onClick={submit}>
-              {pending ? '正在提交…' : '确认创建'}
-            </button>
-          )}
-        </div>
-      </div>
-    </dialog>
-  );
-}
 function App() {
   const [home, setHome] = useState<Home | null>();
   const [target, pick] = useState('');
   const [agent, choose] = useState('');
+  const [archived, showArchived] = useState(false);
   const [tab, setTab] = useState<'recent' | 'projects'>('recent');
   const [query, search] = useState('');
   const [error, setError] = useState('');
@@ -584,6 +505,7 @@ function App() {
         choose('');
         search('');
         setTab('recent');
+        showArchived(false);
         collapse(false);
         setCursor(undefined);
         setExtra(undefined);
@@ -605,6 +527,43 @@ function App() {
       window.removeEventListener('hashchange', nav);
     };
   }, [home === null]);
+  const all = (home?.projects || []).filter(
+    (p) => deviceOf(p.target) === device && p.agents.length,
+  );
+  const changing = all.some((p) => p.status === 'pending');
+  useEffect(() => {
+    if (!changing) return;
+    // A restore runs asynchronously. Refresh discovery only while the job is pending.
+    const controller = new AbortController();
+    let timer: number;
+    const poll = async () => {
+      try {
+        if (!document.hidden) {
+          await api('refresh', {}, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
+          if (!controller.signal.aborted) await load();
+        }
+      } catch {
+        // Regular home polling still reports connection failures.
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, 3000);
+    };
+    timer = window.setTimeout(poll, 1400);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [changing, device]);
+  const projects = all.filter((p) => p.status !== 'archived');
+  const archive = all.filter((p) => p.status === 'archived');
+  const project =
+    all.find((p) => p.target === target) ||
+    projects.find((p) => p.online && p.status === 'active') ||
+    projects.find((p) => p.online) ||
+    projects[0];
+  // Keep a draft on its original project when the catalog refreshes.
+  useEffect(() => {
+    if (project && !target && !entry) pick(project.target);
+  }, [project?.target, target, entry]);
   if (home === null)
     return (
       <Login
@@ -628,10 +587,7 @@ function App() {
         <Browser target={fileTarget} initial={file} standalone />
       </div>
     );
-  const projects = home.projects.filter((p) => deviceOf(p.target) === device && p.agents.length);
   const sessions = home.sessions.filter((s) => deviceOf(s.target) === device);
-  const project =
-    projects.find((p) => p.target === target) || projects.find((p) => p.online) || projects[0];
   const selected = project?.agents.includes(agent) ? agent : project?.agents[0];
   const showNew = page.create;
   const match = (s: string) => s.toLowerCase().includes(query.toLowerCase());
@@ -672,7 +628,14 @@ function App() {
     });
   const available = !!project?.online && !!selected;
   const recent = sessions.filter((s) => match(s.title + ' ' + s.target + ' ' + s.agent));
-  const filtered = projects.filter((p) => match(p.target));
+  const filtered = (archived ? archive : projects).filter((p) => match(p.target));
+  const changeStatus = (p: Project) =>
+    run('status', async () => {
+      await api('project-status', { target: p.target, completed: p.status === 'active' });
+      if (device !== activeDevice.current) return;
+      if (p.status === 'archived') showArchived(false);
+      await load();
+    });
   const refresh = () =>
     run('refresh', async () => {
       await api('refresh', {});
@@ -728,7 +691,7 @@ function App() {
           )}
         </div>
         <a className="switch-agent" href="#" aria-label="切换 Agent">
-          <span className={'dot ' + (projects.some((p) => p.online) ? 'live' : '')} />
+          <span className={'dot ' + (all.some((p) => p.online) ? 'live' : '')} />
           <strong className="grow">{deviceName(device)}</strong>
           切换 <ArrowLeftRight />
         </a>
@@ -770,6 +733,16 @@ function App() {
         {home.discoveryError && <small className="warn">连接 CoCell 失败，正在显示本地索引</small>}
         {error && !showNew && <p role="alert">{error}</p>}
 
+        {tab === 'projects' && (
+          <div className="project-filter">
+            <button aria-pressed={!archived} onClick={() => showArchived(false)}>
+              项目 {projects.length}
+            </button>
+            <button aria-pressed={archived} onClick={() => showArchived(true)}>
+              已归档 {archive.length}
+            </button>
+          </div>
+        )}
         <div className="list">
           {tab === 'recent' ? (
             recent.length ? (
@@ -804,26 +777,54 @@ function App() {
             )
           ) : filtered.length ? (
             filtered.map((p) => (
-              <button key={p.target} className="row" onClick={() => newChat(p.target)}>
-                <span className={'dot ' + (p.online ? 'live' : '')} />
-                <div className="grow">
-                  <strong>{name(p.target)}</strong>
-                  <small>
-                    {p.target.split('/')[0]} ·{' '}
-                    {!p.online
-                      ? '离线'
-                      : p.agents.length
-                        ? p.agents.map(label).join(' / ')
-                        : '未注册 ACP'}
-                  </small>
-                </div>
-                <ChevronRight />
-              </button>
+              <div className="project-item" key={p.target}>
+                <button
+                  className="row"
+                  disabled={archived || p.status === 'pending' || p.status === 'failed'}
+                  onClick={() => newChat(p.target)}
+                >
+                  <span className={'dot ' + (p.online ? 'live' : '')} />
+                  <div className="grow">
+                    <strong>{name(p.target)}</strong>
+                    <small>
+                      {p.status === 'active'
+                        ? p.online
+                          ? p.agents.map(label).join(' / ')
+                          : '离线'
+                        : p.status === 'pending'
+                          ? '正在处理…'
+                          : p.status === 'failed'
+                            ? '操作失败 · 请检查设备'
+                            : p.status === 'completed'
+                              ? p.managed
+                                ? '已完成 · 满 24 小时备份并释放'
+                                : '已完成 · 满 24 小时归档'
+                              : p.managed
+                                ? '已归档 · 已释放'
+                                : '已归档'}
+                    </small>
+                  </div>
+                </button>
+                <button
+                  className="project-action"
+                  disabled={!!pending || p.status === 'pending' || p.status === 'failed'}
+                  aria-label={(p.status === 'active' ? '标记完成 ' : '恢复 ') + name(p.target)}
+                  onClick={() => changeStatus(p)}
+                >
+                  {p.status === 'active'
+                    ? '完成'
+                    : p.status === 'pending'
+                      ? '处理中'
+                      : p.status === 'failed'
+                        ? '失败'
+                        : '恢复'}
+                </button>
+              </div>
             ))
           ) : (
             <div className="empty">
               <Folder />
-              暂无项目
+              {archived ? '暂无归档项目' : '暂无项目'}
             </div>
           )}
           {tab === 'recent' && home.more && (
@@ -850,9 +851,7 @@ function App() {
         </div>
         <div className="bottom">
           <span className={'dot ' + (!home.discoveryError ? 'live' : '')} />
-          {home.discoveryError
-            ? '连接中断'
-            : projects.filter((p) => p.online).length + ' 个项目在线'}
+          {home.discoveryError ? '连接中断' : all.filter((p) => p.online).length + ' 个项目在线'}
         </div>
       </aside>
       {entry ? (
@@ -893,9 +892,13 @@ function App() {
                 onChange={(e) => select(e.target.value)}
               >
                 {!project && <option>暂无项目</option>}
+                {project?.status === 'archived' && (
+                  <option value={project.target}>{name(project.target)} · 已归档</option>
+                )}
                 {projects.map((p) => (
                   <option key={p.target} value={p.target}>
                     {name(p.target)}
+                    {p.status === 'completed' && ' · 已完成'}
                     {p.online ? '' : ' · 离线'}
                   </option>
                 ))}
@@ -921,7 +924,9 @@ function App() {
               {!available && (
                 <p className="warn">
                   {!project
-                    ? '未发现项目，请检查设备连接。'
+                    ? archive.length
+                      ? '项目均已归档，可在项目列表中恢复。'
+                      : '未发现项目，请检查设备连接。'
                     : !project.online
                       ? '项目离线，仍可查看对话索引。'
                       : '请在 Connector 注册 codex-acp 或 claude-agent-acp 命令。'}

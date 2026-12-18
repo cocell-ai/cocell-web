@@ -2,11 +2,31 @@ import type { McpServer } from '@agentclientprotocol/sdk/unstable';
 import { readFileSync } from 'node:fs';
 export type Binding = { clientId: string; cwd: string; sandbox: { box: string; volumeId: string } };
 const bindings = new Map<string, Binding>();
+const clients = new Map<string, string>();
+const dynamic = new Map<string, Binding>();
+export function syncBindings(
+  items: {
+    device: string;
+    project: string;
+    cwd: string;
+    lifecycle?: { sandbox?: Binding['sandbox'] };
+  }[],
+) {
+  dynamic.clear();
+  for (const item of items) {
+    const clientId = clients.get(item.device);
+    const sandbox = item.lifecycle?.sandbox;
+    const target = item.device + '/' + item.project;
+    if (clientId && sandbox && !bindings.has(target))
+      dynamic.set(target, { clientId, cwd: item.cwd, sandbox });
+  }
+}
 function register(
   config: { device: string; projects: (Omit<Binding, 'clientId'> & { name: string })[] },
   clientId: string,
 ) {
   if (!/^[\w.-]+$/.test(config.device)) throw new Error('Invalid Cellbox device');
+  clients.set(config.device, clientId);
   for (const p of config.projects) {
     if (!p.sandbox?.volumeId || !/^[\w-][\w.-]*$/.test(p.sandbox.box)) continue;
     const target = config.device + '/' + p.name;
@@ -25,7 +45,7 @@ if (extra) {
 }
 
 export function bindingFor(target: string) {
-  return bindings.get(target);
+  return bindings.get(target) ?? dynamic.get(target);
 }
 
 export function projectMcpServers(target: string, cwd: string): McpServer[] {

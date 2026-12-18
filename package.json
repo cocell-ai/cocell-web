@@ -12,11 +12,12 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.15.0",
-    "@cocell/cli": "link:../co-cell",
     "@cocell/acp-chat": "link:../acp-chat",
+    "@cocell/cli": "link:../co-cell",
     "highlight.js": "^11.12.0",
     "httpxy": "0.5.5",
     "lucide-react": "^0.545.0",
+    "postgres": "3.4.11",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",

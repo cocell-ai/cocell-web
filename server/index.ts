@@ -4,7 +4,8 @@ import { Socket } from 'node:net';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { projects, recent, entry, refresh, discoveryError, webLogins } from './catalog.ts';
+import { projects, refresh, discoveryError } from './catalog.ts';
+import { recent, entry, webLogins } from './storage.ts';
 import {
   type Room,
   active,
@@ -21,7 +22,7 @@ import type { EventData } from '../shared.ts';
 const token = process.env.COCELL_WEB_TOKEN;
 if (!token || token.length < 16) throw new Error('Set COCELL_WEB_TOKEN (at least 16 characters)');
 const hash = (s: string) => createHash('sha256').update(s).digest();
-const logins = webLogins(hash('cocell-web/key/' + token).toString('hex'));
+const logins = await webLogins(hash('cocell-web/key/' + token).toString('hex'));
 const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
 // Refresh the browser cookie on page visits. Server-side logins have no time limit.
 const cookieLifetime = 400 * 24 * 60 * 60;
@@ -52,8 +53,9 @@ function events(res: ServerResponse, r: Room, login: string) {
     res.write('data: ' + JSON.stringify(data) + '\n\n');
     if (r.closed) res.end();
   };
-  const heartbeat = setInterval(() => {
-    if (!logins.has(login)) return res.end();
+  const heartbeat = setInterval(async () => {
+    if (!(await logins.has(login).catch(() => false))) return res.end();
+    if (res.destroyed) return;
     res.write('event: ping\ndata: 1\n\n');
   }, 15000);
   r.listeners.add(push);
@@ -115,12 +117,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (typeof data?.token !== 'string' || !timingSafeEqual(hash(data.token), hash(token!)))
       return json(res, { error: '访问令牌不正确' }, 401);
     const value = randomBytes(32).toString('hex');
-    logins.add(digest(value));
-    if (session) logins.revoke(digest(session));
+    await logins.add(digest(value), session ? digest(session) : undefined);
     setCookie(value);
     return json(res, {});
   }
-  if (!session || !logins.has(digest(session)))
+  if (!session || !(await logins.has(digest(session))))
     return path === '/api/home' ? json(res, { login: true }) : json(res, { error: '请登录' }, 401);
   if (req.method === 'GET' && (path === '/api/files' || path === '/api/file'))
     return file(url, res);
@@ -128,7 +129,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'GET' && path === '/api/home') {
     setCookie(session);
     const selectedId = url.searchParams.get('selected');
-    const selected = selectedId ? entry(selectedId) : undefined;
+    const selected = selectedId ? await entry(selectedId) : undefined;
     // The picker needs no chat history. Unscoped clients still get the global activity list.
     const scoped = url.searchParams.get('view') === 'agent';
     const device = scoped
@@ -137,7 +138,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const { rows, more } =
       scoped && !device
         ? { rows: [], more: false }
-        : recent(Number(url.searchParams.get('limit')) || 100, device || undefined);
+        : await recent(Number(url.searchParams.get('limit')) || 100, device || undefined);
     if (
       selected &&
       (!scoped || device === selected.target.split('/')[0]) &&
@@ -197,7 +198,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (path === '/api/service') return json(res, await launch(b.target, b.port));
   if (path === '/api/logout') {
-    logins.revoke(digest(session));
+    await logins.revoke(digest(session));
     setCookie('');
     return json(res, {});
   }
@@ -212,7 +213,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (path === '/api/skills' && !b.id) return json(res, draftSkills(b.target, b.agent));
   if (path === '/api/history')
     return json(res, await start(b.target, b.agent, 'list', undefined, b.cursor));
-  const e = typeof b.id === 'string' && entry(b.id);
+  const e = typeof b.id === 'string' && (await entry(b.id));
   if (!e) throw new Problem('找不到对话');
   if (path === '/api/open') return json(res, (await open(e)).entry);
   const r = active(e.id);

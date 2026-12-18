@@ -20,6 +20,10 @@ export type Entry = {
   title: string;
   updated: number;
 };
+export type HistoryPage = {
+  sessions: (Pick<Entry, 'sid' | 'title' | 'updated'> & { indexed: boolean })[];
+  next?: string | null;
+};
 export type Recent = Entry & { busy?: boolean; waiting?: boolean };
 export type Skill = { name: string; description: string };
 export type TextAttachment = { name: string; text: string };

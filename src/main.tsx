@@ -1,4 +1,5 @@
 import { openService } from './service';
+import { HistorySync, agentLabel as label } from './HistorySync';
 import { Devices, NewProject } from './Devices';
 import { AgentPicker, deviceHref, deviceName, deviceOf, route } from './AgentPicker';
 import { useMobileViewport } from './useMobileViewport';
@@ -45,10 +46,6 @@ type Home = {
   discoveryError: boolean;
 };
 const name = (t: string) => t.split('/')[1];
-const label = (name: string) => {
-  const s = name.replace(/^shared-/, '');
-  return s === 'codex-acp' ? 'Codex' : s === 'claude-agent-acp' ? 'Claude Code' : s;
-};
 function date(ts: number) {
   if (!ts) return '';
   const d = new Date(ts);
@@ -461,7 +458,8 @@ function App() {
   const [collapsed, collapse] = useState(false);
   const [hash, setHash] = useState(location.hash.slice(1));
   const [extra, setExtra] = useState<Entry>();
-  const [cursor, setCursor] = useState<string>();
+  const [sync, setSync] = useState<{ target?: string; agent?: string }>();
+  const [syncNotice, setSyncNotice] = useState('');
   const limit = useRef(100);
   const timer = useRef<number>(0);
   const generation = useRef(0);
@@ -509,6 +507,8 @@ function App() {
       const nextHash = location.hash.slice(1);
       const next = route(nextHash);
       setHash(nextHash);
+      setSync(undefined);
+      setSyncNotice('');
       if (!next.session && next.device !== activeDevice.current) {
         pick('');
         choose('');
@@ -516,7 +516,6 @@ function App() {
         setTab('recent');
         setProjectTab('active');
         collapse(false);
-        setCursor(undefined);
         setExtra(undefined);
         limit.current = 100;
       }
@@ -622,7 +621,6 @@ function App() {
   function select(t: string) {
     pick(t);
     choose('');
-    setCursor(undefined);
     setNotice('');
     setError('');
     search('');
@@ -645,15 +643,11 @@ function App() {
       setPending('');
     }
   }
-  const options = { target: project?.target, agent: selected };
-  const history = () =>
-    run('history', async () => {
-      const page = await api<{ next?: string }>('history', { ...options, cursor });
-      if (device !== activeDevice.current) return;
-      setCursor(page.next);
-      setNotice('已同步对话索引');
-      await load();
-    });
+  function showHistory(current?: string, tool?: string) {
+    setSyncNotice('');
+    setNotice('');
+    setSync({ target: current, agent: tool });
+  }
   const available = !!project?.online && !!selected;
   const recent = sessions.filter((s) => match(s.title + ' ' + s.target + ' ' + s.agent));
   const filtered = groups[projectTab].filter((p) => match(p.target));
@@ -788,6 +782,23 @@ function App() {
             onChange={(e) => search(e.target.value)}
           />
         </div>
+        {tab === 'recent' && (
+          <div className="history-sync">
+            <small role="status">{syncNotice}</small>
+            <button
+              disabled={!all.some((p) => p.online)}
+              onClick={() =>
+                showHistory(
+                  entry?.target ?? (showNew ? project?.target : undefined),
+                  entry?.agent ?? selected,
+                )
+              }
+            >
+              <History />
+              同步历史
+            </button>
+          </div>
+        )}
         {home.discoveryError && <small className="warn">连接 CoCell 失败，正在显示本地索引</small>}
         {error && !showNew && <p role="alert">{error}</p>}
 
@@ -827,21 +838,21 @@ function App() {
                   className={'row ' + (hash === s.id ? 'current' : '')}
                   onClick={() => showDrawer(false)}
                   href={'#' + s.id}
+                  aria-current={hash === s.id ? 'page' : undefined}
+                  title={[s.title || '新对话', name(s.target), label(s.agent), date(s.updated)]
+                    .filter(Boolean)
+                    .join(' · ')}
                 >
                   <MessageSquare />
-                  <div className="grow">
-                    <strong>{s.title || '新对话'}</strong>
-                    <small>
-                      {name(s.target)} · {label(s.agent)}
-                    </small>
-                  </div>
+                  <span className="grow session-title">
+                    {s.title || '新对话'} · {name(s.target)}
+                    {label(s.agent) !== 'Codex' && ' · ' + label(s.agent)}
+                  </span>
                   {s.waiting ? (
                     <em>待回复</em>
                   ) : s.busy ? (
-                    <LoaderCircle className="spin" />
-                  ) : (
-                    <time>{date(s.updated)}</time>
-                  )}
+                    <LoaderCircle className="spin" aria-label="生成中" />
+                  ) : null}
                 </a>
               ))
             ) : (
@@ -962,6 +973,22 @@ function App() {
             : all.filter((p) => !p.admin && p.online).length + ' 个项目在线'}
         </div>
       </aside>
+      {sync && (
+        <HistorySync
+          projects={all}
+          target={sync.target}
+          initialAgent={sync.agent}
+          close={(count) => {
+            setSync(undefined);
+            if (count) {
+              const message = '已同步 ' + count + ' 条对话';
+              setSyncNotice(message);
+              setNotice(message);
+              void load();
+            }
+          }}
+        />
+      )}
       {entry ? (
         <Chat
           key={entry.id}
@@ -1035,7 +1062,6 @@ function App() {
                     key={a}
                     onClick={() => {
                       choose(a);
-                      setCursor(undefined);
                       setNotice('');
                     }}
                   >
@@ -1070,9 +1096,12 @@ function App() {
               {error && <p role="alert">{error}</p>}
               <div className="between">
                 <strong>项目对话</strong>
-                <button disabled={!available || !!pending} onClick={history}>
-                  <History className={pending === 'history' ? 'spin' : ''} />
-                  {cursor ? '同步下一页' : '同步历史'}
+                <button
+                  disabled={!available || !!pending}
+                  onClick={() => showHistory(project?.target, selected)}
+                >
+                  <History />
+                  同步历史
                 </button>
               </div>
               {notice && <small>{notice}</small>}

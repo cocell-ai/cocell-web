@@ -1,6 +1,14 @@
 import type { ChatItem as Message, Pending as Question } from '@cocell/acp-chat';
 export type { Message, Question };
-export type Project = { target: string; cwd: string; agents: string[]; online: boolean };
+export type Project = {
+  target: string;
+  cwd: string;
+  agents: string[];
+  online: boolean;
+  status: 'active' | 'completed' | 'archived' | 'pending' | 'failed';
+  managed?: boolean;
+  completedAt: number | null;
+};
 export type Entry = {
   id: string;
   target: string;

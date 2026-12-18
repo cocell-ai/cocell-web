@@ -1534,19 +1534,33 @@ input {
     height: 32px;
   }
 }
-.create-confirm {
-  display: grid;
-  gap: 16px;
-  padding: 22px;
-  overflow-wrap: anywhere;
+.project-filter, .project-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
-.create-confirm .line {
-  justify-content: flex-end;
+.project-filter {
+  margin-top: 10px;
 }
-.create-confirm strong {
+.project-action, .project-filter button {
+  font-size: 13px;
+  padding: 10px;
+  min-height: 40px;
+  color: var(--muted);
+  border-radius: 10px;
+}
+.project-filter button[aria-pressed="true"], .project-action:hover {
+  background: var(--soft, #eeeee7);
   color: var(--accent);
 }
-
+.project-item .row {
+  flex: 1;
+  min-width: 0;
+}
+.project-item .row:disabled {
+  opacity: 1;
+  cursor: default;
+}
 .first-message {
   margin: 18px 0 26px;
 }

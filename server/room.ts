@@ -16,7 +16,7 @@ import {
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
 import type { Entry, EventData, Question, Skill, TextAttachment } from '../shared.ts';
-import { cli, env, change, save, projects, entry } from './catalog.ts';
+import { cli, env, change, save, projects, entry, tracksExec } from './catalog.ts';
 
 export class Problem extends Error {}
 type Answer = {
@@ -231,6 +231,8 @@ function deadline() {
 // across a device. Ordinary Host registrations remain isolated.
 const shared = new Map<string, Worker>();
 function sharedKey(target: string, agent: string) {
+  // A device-wide process cannot tell the Connector which project is busy.
+  if (tracksExec(target)) return '';
   return agent.startsWith('shared-') ? target.split('/')[0] + '/' + agent : '';
 }
 function acquire(target: string, agent: string) {

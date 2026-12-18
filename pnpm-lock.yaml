@@ -14,6 +14,9 @@ importers:
       '@cocell/acp-chat':
         specifier: link:../acp-chat
         version: link:../acp-chat
+      '@cocell/cli':
+        specifier: link:../co-cell
+        version: link:../co-cell
       highlight.js:
         specifier: ^11.12.0
         version: 11.12.0

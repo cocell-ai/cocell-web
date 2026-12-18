@@ -5,8 +5,10 @@ export type Project = {
   cwd: string;
   agents: string[];
   online: boolean;
+  connected?: boolean;
   status: 'active' | 'completed' | 'archived' | 'pending' | 'failed';
   managed?: boolean;
+  admin?: boolean;
   completedAt: number | null;
 };
 export type Entry = {

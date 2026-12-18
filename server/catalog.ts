@@ -1,8 +1,7 @@
 import { syncBindings } from './cellbox.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { api } from '@cocell/cli/api';
 import { randomUUID } from 'node:crypto';
 import type { Project, Entry } from '../shared.ts';
 
@@ -11,9 +10,6 @@ mkdirSync(dir, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(dir + '/web.sqlite');
 db.exec(`
 CREATE TABLE IF NOT EXISTS web_logins(digest TEXT PRIMARY KEY, key_id TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS connector_states(target TEXT PRIMARY KEY,status TEXT NOT NULL,managed INTEGER NOT NULL,finished INTEGER);
-CREATE TABLE IF NOT EXISTS project_completions(target TEXT PRIMARY KEY, completedAt INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS projects(target TEXT PRIMARY KEY,cwd TEXT NOT NULL,agents TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,target TEXT,cwd TEXT,agent TEXT,sid TEXT,title TEXT,updated INTEGER, UNIQUE(target,cwd,agent,sid));
 CREATE INDEX IF NOT EXISTS recent ON sessions(updated DESC);
 `);
@@ -29,18 +25,33 @@ export function webLogins(keyId: string) {
   };
 }
 
-const execute = promisify(execFile);
 export const cli = process.env.COCELL_CLI || 'cocell';
-export const env = Object.fromEntries(
-  Object.entries(process.env).filter(([key]) => !key.startsWith('COCELL_WEB_')),
-);
-const online = new Map<string, string[]>();
-const lifecycleTargets = new Set<string>();
+export const env = {
+  PATH: process.env.PATH,
+  HOME: process.env.HOME,
+  COCELL_URL: process.env.COCELL_URL,
+  COCELL_WEB_TOKEN: process.env.COCELL_WEB_TOKEN,
+  COCELL_CLIENT_CERT: process.env.COCELL_CLIENT_CERT,
+  COCELL_CLIENT_KEY: process.env.COCELL_CLIENT_KEY,
+};
+
+type Snapshot = {
+  device: string;
+  project: string;
+  cwd: string;
+  commands: string[];
+  online: boolean;
+  lifecycle?: Pick<Project, 'status' | 'completedAt' | 'managed'> & {
+    sandbox?: { box: string; volumeId: string };
+  };
+};
+let catalog = new Map<string, Snapshot>();
 export function tracksExec(target: string) {
-  return lifecycleTargets.has(target);
+  return !!catalog.get(target)?.lifecycle;
 }
 export function hasCommand(target: string, command: string) {
-  return !!online.get(target)?.includes(command);
+  const item = catalog.get(target);
+  return !!item?.online && !discoveryError && item.commands.includes(command);
 }
 export let discoveryError = true;
 let refreshing: Promise<void> | undefined;
@@ -51,97 +62,31 @@ export function refresh() {
 }
 async function discover() {
   try {
-    const { stdout } = await execute(cli, ['list'], {
-      env,
-      timeout: 12000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    const list = JSON.parse(stdout) as {
-      device: string;
-      project: string;
-      cwd: string;
-      commands: string[];
-      lifecycle?: Pick<Project, 'status' | 'completedAt' | 'managed'> & {
-        sandbox?: { box: string; volumeId: string };
-      };
-    }[];
-    const upsert = db.prepare('INSERT OR REPLACE INTO projects VALUES(?,?,?)');
-    const update = db.prepare('INSERT OR REPLACE INTO connector_states VALUES(?,?,?,?)');
-    const remove = db.prepare('DELETE FROM connector_states WHERE target = ?');
-    syncBindings(list);
-    lifecycleTargets.clear();
-    online.clear();
-    for (const p of list) {
-      const target = p.device + '/' + p.project;
-      const agents = p.commands.filter((c) => /^(?:acp|[\w.-]+-acp)$/.test(c));
-      upsert.run(target, p.cwd, JSON.stringify(agents));
-      const state = p.lifecycle;
-      if (state) lifecycleTargets.add(target);
-      if (state) update.run(target, state.status, Number(state.managed), state.completedAt);
-      else remove.run(target);
-      online.set(target, p.commands);
-    }
+    const items = await api<Snapshot[]>('projects');
+    const next = new Map(items.map((item) => [item.device + '/' + item.project, item]));
+    syncBindings(items);
+    catalog = next;
     discoveryError = false;
   } catch {
-    online.clear();
+    if (!discoveryError || !catalog.size) console.warn('CoCell project discovery unavailable');
     discoveryError = true;
   }
 }
-// Discovery replaces project rows, so keep operator state independent of discovery.
-export async function setCompleted(target: string, completed: boolean) {
-  const project = projects().find((p) => p.target === target);
-  if (project?.managed != null) {
-    if (!online.has(target) || discoveryError) throw Error('Offline');
-    if (project.status === 'pending' || project.status === 'failed') throw Error('Unavailable');
-    const { stdout } = await execute(cli, ['project', completed ? 'complete' : 'restore', target], {
-      env,
-      timeout: 12000,
-      maxBuffer: 16384,
-    });
-    const state = JSON.parse(stdout);
-    if (refreshing) await refreshing;
-    db.prepare('UPDATE connector_states SET status = ?, finished = ? WHERE target = ?').run(
-      state.status,
-      state.completedAt,
-      target,
-    );
-    return true;
-  }
-  if (!db.prepare('SELECT 1 FROM projects WHERE target = ?').get(target)) return false;
-  if (completed)
-    db.prepare('INSERT OR IGNORE INTO project_completions VALUES (?, ?)').run(target, Date.now());
-  else db.prepare('DELETE FROM project_completions WHERE target = ?').run(target);
-  return true;
-}
-
 export function projects(): Project[] {
-  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  return db
-    .prepare(
-      'SELECT * FROM projects LEFT JOIN project_completions USING(target) LEFT JOIN connector_states USING(target) ORDER BY target',
-    )
-    .all()
-    .map((p) => ({
-      target: String(p.target),
-      cwd: String(p.cwd),
-      agents: JSON.parse(String(p.agents)),
-      online:
-        online.has(String(p.target)) &&
-        (!p.status || ['active', 'completed'].includes(String(p.status))),
-      managed: p.managed == null ? undefined : !!p.managed,
-      completedAt: p.status
-        ? (p.finished as number | null)
-        : p.completedAt == null
-          ? null
-          : Number(p.completedAt),
-      status: p.status
-        ? (p.status as Project['status'])
-        : p.completedAt == null
-          ? 'active'
-          : Number(p.completedAt) <= cutoff
-            ? 'archived'
-            : 'completed',
-    }));
+  return Array.from(catalog, ([target, p]) => {
+    const status = p.lifecycle?.status ?? 'active';
+    return {
+      target,
+      cwd: p.cwd,
+      agents: p.commands.filter((c) => /^(?:acp|[\w.-]+-acp)$/.test(c)),
+      admin: p.project === 'admin' && p.commands.includes('cocell-admin-read'),
+      connected: !discoveryError && p.online,
+      online: !discoveryError && p.online && (status === 'active' || status === 'completed'),
+      status,
+      managed: p.lifecycle?.managed,
+      completedAt: p.lifecycle?.completedAt ?? null,
+    };
+  });
 }
 export function recent(limit: number, device?: string) {
   const size = Math.min(Math.max(1, Math.trunc(limit)), 5000);

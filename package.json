@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.15.0",
+    "@cocell/cli": "link:../co-cell",
     "@cocell/acp-chat": "link:../acp-chat",
     "highlight.js": "^11.12.0",
     "httpxy": "0.5.5",

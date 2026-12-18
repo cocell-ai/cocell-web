@@ -3,17 +3,24 @@ import { readFileSync } from 'node:fs';
 export type Binding = { clientId: string; cwd: string; sandbox: { box: string; volumeId: string } };
 const bindings = new Map<string, Binding>();
 const clients = new Map<string, string>();
+const local = new Set<string>();
 const dynamic = new Map<string, Binding>();
 export function syncBindings(
   items: {
     device: string;
     project: string;
     cwd: string;
+    commands: string[];
     lifecycle?: { sandbox?: Binding['sandbox'] };
   }[],
 ) {
   dynamic.clear();
+  local.clear();
   for (const item of items) {
+    if (item.project === 'admin' && item.commands.includes('cocell-admin-read')) {
+      local.add(item.device + '/' + item.project);
+      continue;
+    }
     const clientId = clients.get(item.device);
     const sandbox = item.lifecycle?.sandbox;
     const target = item.device + '/' + item.project;
@@ -45,6 +52,7 @@ if (extra) {
 }
 
 export function bindingFor(target: string) {
+  if (local.has(target)) return undefined;
   return bindings.get(target) ?? dynamic.get(target);
 }
 

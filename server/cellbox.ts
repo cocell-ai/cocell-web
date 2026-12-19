@@ -1,5 +1,6 @@
 import type { McpServer } from '@agentclientprotocol/sdk/unstable';
 import { readFileSync } from 'node:fs';
+import { localMode } from './mode.ts';
 export type Binding = { clientId: string; cwd: string; sandbox: { box: string; volumeId: string } };
 const bindings = new Map<string, Binding>();
 const clients = new Map<string, string>();
@@ -41,9 +42,9 @@ function register(
     bindings.set(target, { ...p, clientId });
   }
 }
-const config = process.env.CELLBOX_PROJECTS_FILE;
+const config = localMode ? undefined : process.env.CELLBOX_PROJECTS_FILE;
 if (config) register(JSON.parse(readFileSync(config, 'utf8')), process.env.CELLBOX_CLIENT_ID || '');
-const extra = process.env.CELLBOX_EXTRA_PROJECTS_FILE;
+const extra = localMode ? undefined : process.env.CELLBOX_EXTRA_PROJECTS_FILE;
 if (extra) {
   for (const item of JSON.parse(readFileSync(extra, 'utf8'))) {
     if (!/^[\w.-]+$/.test(item.clientId || '')) throw new Error('Missing Cellbox client ID');

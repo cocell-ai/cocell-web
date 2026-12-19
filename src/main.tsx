@@ -44,6 +44,7 @@ type Home = {
   sessions: Recent[];
   projects: Project[];
   discoveryError: boolean;
+  features: { devices: boolean; login: boolean };
 };
 const name = (t: string) => t.split('/')[1];
 function date(ts: number) {
@@ -459,7 +460,6 @@ function App() {
   const [hash, setHash] = useState(location.hash.slice(1));
   const [extra, setExtra] = useState<Entry>();
   const [sync, setSync] = useState<{ target?: string; agent?: string }>();
-  const [syncNotice, setSyncNotice] = useState('');
   const limit = useRef(100);
   const timer = useRef<number>(0);
   const generation = useRef(0);
@@ -467,7 +467,7 @@ function App() {
   const entry =
     home?.sessions.find((s) => s.id === page.session) ||
     (extra?.id === page.session ? extra : undefined);
-  const device = entry ? deviceOf(entry.target) : page.device;
+  const device = home?.features?.devices === false ? 'local' : entry ? deviceOf(entry.target) : page.device;
   const activeDevice = useRef('');
   activeDevice.current = device;
   useEffect(() => {
@@ -508,7 +508,6 @@ function App() {
       const next = route(nextHash);
       setHash(nextHash);
       setSync(undefined);
-      setSyncNotice('');
       if (!next.session && next.device !== activeDevice.current) {
         pick('');
         choose('');
@@ -644,7 +643,6 @@ function App() {
     }
   }
   function showHistory(current?: string, tool?: string) {
-    setSyncNotice('');
     setNotice('');
     setSync({ target: current, agent: tool });
   }
@@ -742,11 +740,11 @@ function App() {
             </button>
           )}
         </div>
-        <a className="switch-agent" href="#" aria-label="切换 Agent">
+        {home.features.devices && <a className="switch-agent" href="#" aria-label="切换 Agent">
           <span className={'dot ' + (all.some((p) => p.online) ? 'live' : '')} />
           <strong className="grow">{deviceName(device)}</strong>
           切换 <ArrowLeftRight />
-        </a>
+        </a>}
         <button className="new new-session" onClick={() => newChat(entry?.target || target)}>
           <Plus />
           新对话 <ChevronRight />
@@ -784,7 +782,6 @@ function App() {
         </div>
         {tab === 'recent' && (
           <div className="history-sync">
-            <small role="status">{syncNotice}</small>
             <button
               disabled={!all.some((p) => p.online)}
               onClick={() =>
@@ -795,11 +792,11 @@ function App() {
               }
             >
               <History />
-              同步历史
+              原生对话
             </button>
           </div>
         )}
-        {home.discoveryError && <small className="warn">连接 CoCell 失败，正在显示本地索引</small>}
+        {home.discoveryError && <small className="warn">连接 CoCell 失败</small>}
         {error && !showNew && <p role="alert">{error}</p>}
 
         {tab === 'projects' && all.some((p) => p.connected && p.managed != null) && (
@@ -961,10 +958,10 @@ function App() {
             <RefreshCw className={pending === 'refresh' ? 'spin' : ''} />
             刷新项目
           </button>
-          <button className="logout" aria-label="退出登录" onClick={logout}>
+          {home.features.login && <button className="logout" aria-label="退出登录" onClick={logout}>
             <LogOut />
             退出
-          </button>
+          </button>}
         </div>
         <div className="bottom">
           <span className={'dot ' + (!home.discoveryError ? 'live' : '')} />
@@ -978,14 +975,11 @@ function App() {
           projects={all}
           target={sync.target}
           initialAgent={sync.agent}
-          close={(count) => {
-            setSync(undefined);
-            if (count) {
-              const message = '已同步 ' + count + ' 条对话';
-              setSyncNotice(message);
-              setNotice(message);
-              void load();
-            }
+          close={() => setSync(undefined)}
+          open={async (id) => {
+            const opened = await api<Entry>('open', { id });
+            setExtra(opened);
+            location.hash = opened.id;
           }}
         />
       )}
@@ -1077,7 +1071,7 @@ function App() {
                       ? '项目均已归档，可在项目列表中恢复。'
                       : '未发现项目，请检查设备连接。'
                     : !project.online
-                      ? '项目离线，仍可查看对话索引。'
+                      ? '项目离线，重连后可查看原生对话。'
                       : '请在 Connector 注册 codex-acp 或 claude-agent-acp 命令。'}
                 </p>
               )}
@@ -1101,7 +1095,7 @@ function App() {
                   onClick={() => showHistory(project?.target, selected)}
                 >
                   <History />
-                  同步历史
+                  原生对话
                 </button>
               </div>
               {notice && <small>{notice}</small>}

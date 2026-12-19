@@ -1,28 +1,9 @@
 import { syncBindings } from './cellbox.ts';
-import { api } from '@cocell/cli/api';
+import { listDeviceProjects, listProjects, type ProjectInfo } from '@cocell/cli/api';
 import type { Project } from '../shared.ts';
+import { localMode, socketPath } from './mode.ts';
 
-export const cli = process.env.COCELL_CLI || 'cocell';
-export const env = {
-  PATH: process.env.PATH,
-  HOME: process.env.HOME,
-  COCELL_URL: process.env.COCELL_URL,
-  COCELL_WEB_TOKEN: process.env.COCELL_WEB_TOKEN,
-  COCELL_CLIENT_CERT: process.env.COCELL_CLIENT_CERT,
-  COCELL_CLIENT_KEY: process.env.COCELL_CLIENT_KEY,
-};
-
-type Snapshot = {
-  device: string;
-  project: string;
-  cwd: string;
-  commands: string[];
-  online: boolean;
-  lifecycle?: Pick<Project, 'status' | 'completedAt' | 'managed'> & {
-    sandbox?: { box: string; volumeId: string };
-  };
-};
-let catalog = new Map<string, Snapshot>();
+let catalog = new Map<string, ProjectInfo>();
 export function tracksExec(target: string) {
   return !!catalog.get(target)?.lifecycle;
 }
@@ -39,9 +20,9 @@ export function refresh() {
 }
 async function discover() {
   try {
-    const items = await api<Snapshot[]>('projects');
+    const items = localMode ? await listDeviceProjects('local', socketPath) : await listProjects();
     const next = new Map(items.map((item) => [item.device + '/' + item.project, item]));
-    syncBindings(items);
+    if (!localMode) syncBindings(items);
     catalog = next;
     discoveryError = false;
   } catch {
@@ -61,6 +42,7 @@ export function projects(): Project[] {
       online: !discoveryError && p.online && (status === 'active' || status === 'completed'),
       status,
       managed: p.lifecycle?.managed,
+      capabilities: p.capabilities,
       completedAt: p.lifecycle?.completedAt ?? null,
     };
   });

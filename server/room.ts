@@ -1,5 +1,5 @@
 import { projectMcpServers } from './cellbox.ts';
-import { spawn } from 'node:child_process';
+import { openExec } from '@cocell/cli/api';
 import { Readable, Writable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import {
@@ -15,9 +15,10 @@ import {
 } from '@agentclientprotocol/sdk/unstable';
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
-import type { Entry, EventData, Question, Skill, TextAttachment } from '../shared.ts';
-import { cli, env, projects, tracksExec } from './catalog.ts';
-import { change, save, entry, indexedSessions } from './storage.ts';
+import type { EventData, Question, Skill, TextAttachment } from '../shared.ts';
+import { projects, tracksExec } from './catalog.ts';
+import { change, markOpened, remember, type NativeEntry as Entry } from './sessions.ts';
+import { socketPath } from './mode.ts';
 
 export class Problem extends Error {}
 type Answer = {
@@ -33,6 +34,7 @@ export function active(id: string) {
   return rooms.get(id);
 }
 export function open(e: Entry) {
+  projectFor(e.target, e.agent, e.cwd);
   const room = active(e.id);
   if (room) return Promise.resolve(room);
   if (!loading.has(e.id))
@@ -78,6 +80,7 @@ function validatePrompt(room: Room, text: string, image?: string, file?: TextAtt
 }
 
 const creating = new Map<string, Promise<Entry>>();
+const createdRequests = new Map<string, Entry>();
 export async function create(target: string, agent: string, first: FirstPrompt) {
   if (
     typeof first.requestId !== 'string' ||
@@ -96,7 +99,7 @@ export async function create(target: string, agent: string, first: FirstPrompt) 
   )
     throw new Problem('无效的对话设置');
   const id = first.requestId;
-  const existing = await entry(id);
+  const existing = createdRequests.get(id);
   if (existing) {
     if (existing.target !== target || existing.agent !== agent) throw new Problem('重复请求');
     return existing;
@@ -105,7 +108,11 @@ export async function create(target: string, agent: string, first: FirstPrompt) 
     creating.set(
       id,
       start(target, agent, undefined, first)
-        .then((room) => room.entry)
+        .then((room) => {
+          createdRequests.set(id, room.entry);
+          if (createdRequests.size > 512) createdRequests.delete(createdRequests.keys().next().value!);
+          return room.entry;
+        })
         .finally(() => creating.delete(id)),
     );
   }
@@ -149,52 +156,46 @@ export function draftSkills(target: string, agent: string) {
   );
 }
 
-// Re-read the requested page on confirmation. Never trust browser-supplied paths or titles.
-export async function history(target: string, agent: string, cursor?: string, ids?: string[]) {
-  const project = projects().find((p) => p.target === target);
-  if (!project?.online || !project.agents.includes(agent)) throw new Problem('项目或工具不可用');
+export async function history(target: string, agent: string, cursor?: string) {
+  const project = projectFor(target, agent);
   const { cwd } = project;
   const worker = acquire(target, agent);
   try {
     const init = await worker.ready;
     if (!init.agentCapabilities?.sessionCapabilities?.list)
       throw new Problem('该工具不支持对话列表');
+    if (!init.agentCapabilities.loadSession) throw new Problem('该工具不支持打开历史对话');
     const page = await worker.conn.agent.request('session/list', { cwd, cursor }, deadline());
-    const items = page.sessions
-      .filter((s) => s.cwd === cwd)
+    const sessions = page.sessions
+      .filter((s) => s.cwd === cwd && typeof s.sessionId === 'string' && s.sessionId.length && s.sessionId.length <= 512)
       .map((s) => ({
+        target, cwd, agent,
         sid: s.sessionId,
         title: (s.title || '').slice(0, 120),
         updated: Date.parse(s.updatedAt || '') || 0,
-      }));
-    if (ids) {
-      const selected = new Set(ids);
-      const rows = items.filter((s) => selected.has(s.sid));
-      if (rows.length !== selected.size || !rows.length)
-        throw new Problem('列表已变化，请重新选择对话');
-      await Promise.all(rows.map((s) => save(target, cwd, agent, s.sid, s.title, s.updated)));
-      return { count: rows.length };
-    }
-    const indexed = await indexedSessions(
-      target,
-      cwd,
-      agent,
-      items.map((s) => s.sid),
-    );
+      })).map(remember);
     return {
-      sessions: items.map((s) => ({ ...s, indexed: indexed.has(s.sid) })),
+      sessions: sessions.map(({ id, title, updated }) => ({ id, title, updated })),
       next: page.nextCursor,
     };
+  } catch (error) {
+    if (error instanceof Problem) throw error;
+    throw new Problem('无法读取原生对话，请检查工具登录状态和项目权限');
   } finally {
     if (!worker.key) worker.close();
   }
 }
 
-async function start(target: string, agent: string, e?: Entry, first?: FirstPrompt) {
+function projectFor(target: string, agent: string, cwd?: string) {
   const project = projects().find((p) => p.target === target);
   if (!project?.online) throw new Problem('项目离线，请刷新后再试');
   if (!project.agents.includes(agent)) throw new Problem('项目未注册该 ACP 命令');
-  if (e && e.cwd !== project.cwd) throw new Problem('工作目录已改变，无法打开原对话');
+  if (cwd !== undefined && cwd !== project.cwd) throw new Problem('工作目录已改变，无法打开原对话');
+  return project;
+}
+
+async function start(target: string, agent: string, e?: Entry, first?: FirstPrompt) {
+  const project = projectFor(target, agent, e?.cwd);
   const worker = acquire(target, agent);
   const r = new Room(worker);
   try {
@@ -226,20 +227,14 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       const text = first.text.trim();
       worker.bind(
         r,
-        await save(
-          target,
-          cwd,
-          agent,
-          response.sessionId,
-          text.split('\n')[0] || first.file?.name || '[图片]',
-          Date.now(),
-          first.requestId,
-        ),
+        remember({ target, cwd, agent, sid: response.sessionId,
+          title: (text.split('\n')[0] || first.file?.name || '[图片]').slice(0, 120), updated: Date.now() }),
       );
       r.send(text, first.image, first.file);
     }
     if (worker.closed || r.closed) throw new Problem('Agent 已断开');
     rooms.set(r.entry.id, r);
+    markOpened(r.entry);
     return r;
   } catch (err) {
     r.close();
@@ -285,7 +280,7 @@ export function warm() {
 }
 class Worker {
   conn: ClientConnection;
-  child: ReturnType<typeof spawn>;
+  execution: ReturnType<typeof openExec>;
   ready: Promise<InitializeResponse>;
   sessions = new Map<string, Room>();
   // Some agents publish their commands before session/new returns its session ID.
@@ -294,16 +289,16 @@ class Worker {
   key: string;
   constructor(target: string, agent: string, key: string) {
     this.key = key;
-    const child = spawn(cli, ['exec', target, '--', agent], { env, stdio: 'pipe' });
-    this.child = child;
+    const execution = openExec(target, agent, [], undefined, socketPath);
+    this.execution = execution;
     workers++;
-    child.stderr.resume();
-    child.stdin.on('error', () => {});
-    child.once('error', () => this.close('无法执行 CoCell CLI'));
-    child.once('close', () => this.close('Agent 连接中断，请重新打开对话'));
+    execution.stderr.resume();
+    execution.stdin.on('error', () => {});
+    const closed = () => this.close('Agent 连接中断，请重新打开对话');
+    void execution.done.then(closed, closed);
     const stream = ndJsonStream(
-      Writable.toWeb(child.stdin),
-      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+      Writable.toWeb(execution.stdin),
+      Readable.toWeb(execution.stdout) as ReadableStream<Uint8Array>,
     );
     this.conn = client()
       .onNotification('session/update', ({ params }) => {
@@ -394,9 +389,7 @@ class Worker {
     for (const r of this.sessions.values()) r.close(reason);
     this.sessions.clear();
     this.conn.close();
-    this.child.kill();
-    const timer = setTimeout(() => this.child.kill('SIGKILL'), 5000).unref();
-    this.child.once('close', () => clearTimeout(timer));
+    this.execution.close();
   }
 }
 export class Room {

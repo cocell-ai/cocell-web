@@ -27,8 +27,8 @@ export async function openService(target: string, url: URL) {
   const tab = window.open('about:blank', '_blank');
   if (tab) {
     tab.opener = null;
-    tab.document.title = '沙箱服务预览';
-    tab.document.body.textContent = '正在连接沙箱服务…';
+    tab.document.title = '项目服务预览';
+    tab.document.body.textContent = '正在连接项目服务…';
   }
   try {
     const port = url.port || '80';
@@ -102,7 +102,7 @@ export function Service({ target }: { target: string }) {
         <p aria-live="polite">
           {input && !url
             ? '请输入可用的端口，或 localhost、127.0.0.1、*.local 的 HTTP 地址。'
-            : '在独立页面打开当前沙箱的服务，保留路径、参数和页内位置。'}
+            : '在独立页面打开项目服务，保留路径、参数和页内位置。'}
         </p>
       </form>
       {recent.length > 0 && (

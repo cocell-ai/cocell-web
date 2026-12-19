@@ -1745,7 +1745,7 @@ input {
   justify-content: space-between;
   margin-top: 8px;
 }
-.history-options label {
+.history-options .row {
   border-top: 1px solid var(--line);
   padding: 12px 0;
   line-height: 1.45;

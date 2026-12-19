@@ -9,6 +9,7 @@ export type Project = {
   status: 'active' | 'completed' | 'archived' | 'pending' | 'failed';
   managed?: boolean;
   admin?: boolean;
+  capabilities?: { files?: true; ports?: true };
   completedAt: number | null;
 };
 export type Entry = {
@@ -16,12 +17,11 @@ export type Entry = {
   target: string;
   cwd: string;
   agent: string;
-  sid: string;
   title: string;
   updated: number;
 };
 export type HistoryPage = {
-  sessions: (Pick<Entry, 'sid' | 'title' | 'updated'> & { indexed: boolean })[];
+  sessions: Pick<Entry, 'id' | 'title' | 'updated'>[];
   next?: string | null;
 };
 export type Recent = Entry & { busy?: boolean; waiting?: boolean };

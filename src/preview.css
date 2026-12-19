@@ -286,9 +286,3 @@
     padding: max(env(safe-area-inset-top), 4px) 0 env(safe-area-inset-bottom);
   }
 }
-
-.admin-link {
-  display: block;
-  margin-block: 12px;
-  text-decoration: underline;
-}

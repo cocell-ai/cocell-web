@@ -1,6 +1,6 @@
 import { openService } from './service';
 import { HistorySync, agentLabel as label } from './HistorySync';
-import { Devices, NewProject } from './Devices';
+import { DevicePairing, Devices, NewProject } from './Devices';
 import { AgentPicker, deviceHref, deviceName, deviceOf, route } from './AgentPicker';
 import { useMobileViewport } from './useMobileViewport';
 import { localService } from '../shared.ts';
@@ -11,7 +11,6 @@ import { Preview, Browser, fileLocation, type PreviewLocation } from './preview'
 import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Settings2,
   ArrowRight,
   Plus,
   Menu,
@@ -44,6 +43,7 @@ type Home = {
   sessions: Recent[];
   projects: Project[];
   discoveryError: boolean;
+  features: { devices: boolean; login: boolean };
 };
 const name = (t: string) => t.split('/')[1];
 function date(ts: number) {
@@ -113,14 +113,14 @@ function Login({ done }: { done: () => void }) {
   );
 }
 function Chat({
-  adminTarget,
+  capabilities,
   entry,
   onChange,
   drawer,
   back,
   toggle,
 }: {
-  adminTarget?: string;
+  capabilities?: Project['capabilities'];
   entry: Entry;
   onChange: () => void;
   drawer: boolean;
@@ -141,19 +141,20 @@ function Chat({
   const preview = useRef<(location: PreviewLocation) => void>(null);
   function follow(e: React.MouseEvent<HTMLElement>) {
     const href = (e.target as Element).closest('a')?.getAttribute('href');
-    if (!href || !preview.current) return;
+    if (!href) return;
     const service = localService(href);
     if (service) {
       e.preventDefault();
-      if (adminTarget === entry.target) setError('管理工作区不提供本机服务预览');
-      else void openService(entry.target, service);
+      if (capabilities?.ports) void openService(entry.target, service);
+      else setError('此项目未启用服务预览');
     } else if (!/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(href)) {
       e.preventDefault();
       try {
         const location = fileLocation(href);
         let file = location.file;
         if (file.startsWith(entry.cwd + '/')) file = file.slice(entry.cwd.length + 1);
-        preview.current({ ...location, file });
+        if (preview.current && capabilities?.files) preview.current({ ...location, file });
+        else setError('此项目未启用文件预览');
       } catch {
         setError('无效的文件路径');
       }
@@ -332,7 +333,7 @@ function Chat({
           <span>/</span>
           <strong>{title || '新对话'}</strong>
         </div>
-        <Preview ref={preview} target={entry.target} adminTarget={adminTarget} />
+        <Preview ref={preview} target={entry.target} capabilities={capabilities} />
         <button className="icon" aria-label="重新连接" onClick={() => reconnect((v) => v + 1)}>
           <RefreshCw />
         </button>
@@ -459,7 +460,6 @@ function App() {
   const [hash, setHash] = useState(location.hash.slice(1));
   const [extra, setExtra] = useState<Entry>();
   const [sync, setSync] = useState<{ target?: string; agent?: string }>();
-  const [syncNotice, setSyncNotice] = useState('');
   const limit = useRef(100);
   const timer = useRef<number>(0);
   const generation = useRef(0);
@@ -467,7 +467,7 @@ function App() {
   const entry =
     home?.sessions.find((s) => s.id === page.session) ||
     (extra?.id === page.session ? extra : undefined);
-  const device = entry ? deviceOf(entry.target) : page.device;
+  const device = home?.features?.devices === false ? 'local' : entry ? deviceOf(entry.target) : page.device;
   const activeDevice = useRef('');
   activeDevice.current = device;
   useEffect(() => {
@@ -508,7 +508,6 @@ function App() {
       const next = route(nextHash);
       setHash(nextHash);
       setSync(undefined);
-      setSyncNotice('');
       if (!next.session && next.device !== activeDevice.current) {
         pick('');
         choose('');
@@ -565,22 +564,19 @@ function App() {
       window.clearTimeout(timer);
     };
   }, [changing, device]);
-  const admin = all.find((p) => p.admin);
-  const projects = all.filter((p) => !p.admin && p.status !== 'archived');
+  const projects = all.filter((p) => p.status !== 'archived');
   const groups = {
     active: projects.filter((p) => p.status !== 'completed'),
     completed: projects.filter((p) => p.status === 'completed'),
     archived: all.filter((p) => p.status === 'archived'),
   };
-  const project = page.admin
-    ? admin
-    : all.find((p) => !p.admin && p.target === target) ||
-      projects.find((p) => p.online && p.status === 'active') ||
-      projects.find((p) => p.online) ||
-      projects[0];
+  const project = all.find((p) => p.target === target) ||
+    projects.find((p) => p.online && p.status === 'active') ||
+    projects.find((p) => p.online) ||
+    projects[0];
   // Keep a draft on its original project when the catalog refreshes.
   useEffect(() => {
-    if (project && !project.admin && !target && !entry) pick(project.target);
+    if (project && !target && !entry) pick(project.target);
   }, [project?.target, target, entry]);
   if (home === null)
     return (
@@ -597,6 +593,8 @@ function App() {
       </main>
     );
   const params = new URLSearchParams(location.search);
+  const pairingCode = params.get('pair');
+  if (home.features.devices && pairingCode !== null) return <DevicePairing code={pairingCode} />;
   const file = params.get('file'),
     fileTarget = params.get('target');
   if (file && fileTarget)
@@ -604,10 +602,6 @@ function App() {
       <div className="preview standalone">
         <Browser
           target={fileTarget}
-          adminTarget={
-            home.projects.find((p) => p.admin && deviceOf(p.target) === deviceOf(fileTarget))
-              ?.target
-          }
           initial={file}
           line={Number(params.get('line')) || undefined}
           standalone
@@ -627,9 +621,9 @@ function App() {
   }
   function newChat(t: string) {
     showDrawer(false);
-    select(t === admin?.target ? '' : t);
+    select(t);
     collapse(false);
-    location.hash = deviceHref(device) + (t && t === admin?.target ? '/admin' : '/new');
+    location.hash = deviceHref(device) + '/new';
   }
   async function run(key: string, op: () => Promise<void>) {
     setPending(key);
@@ -644,7 +638,6 @@ function App() {
     }
   }
   function showHistory(current?: string, tool?: string) {
-    setSyncNotice('');
     setNotice('');
     setSync({ target: current, agent: tool });
   }
@@ -742,11 +735,11 @@ function App() {
             </button>
           )}
         </div>
-        <a className="switch-agent" href="#" aria-label="切换 Agent">
+        {home.features.devices && <a className="switch-agent" href="#" aria-label="切换 Agent">
           <span className={'dot ' + (all.some((p) => p.online) ? 'live' : '')} />
           <strong className="grow">{deviceName(device)}</strong>
           切换 <ArrowLeftRight />
-        </a>
+        </a>}
         <button className="new new-session" onClick={() => newChat(entry?.target || target)}>
           <Plus />
           新对话 <ChevronRight />
@@ -784,7 +777,6 @@ function App() {
         </div>
         {tab === 'recent' && (
           <div className="history-sync">
-            <small role="status">{syncNotice}</small>
             <button
               disabled={!all.some((p) => p.online)}
               onClick={() =>
@@ -795,11 +787,11 @@ function App() {
               }
             >
               <History />
-              同步历史
+              原生对话
             </button>
           </div>
         )}
-        {home.discoveryError && <small className="warn">连接 CoCell 失败，正在显示本地索引</small>}
+        {home.discoveryError && <small className="warn">连接 CoCell 失败</small>}
         {error && !showNew && <p role="alert">{error}</p>}
 
         {tab === 'projects' && all.some((p) => p.connected && p.managed != null) && (
@@ -947,30 +939,21 @@ function App() {
             </button>
           )}
         </div>
-        {admin && (
-          <button
-            className="admin-entry"
-            aria-pressed={!!page.admin || entry?.target === admin.target}
-            onClick={() => newChat(admin.target)}
-          >
-            <Settings2 /> 管理工作区 <small>{admin.online ? '本机' : '离线'}</small>
-          </button>
-        )}
         <div className="sidebar-actions">
           <button aria-label="刷新项目" className="refresh" onClick={refresh}>
             <RefreshCw className={pending === 'refresh' ? 'spin' : ''} />
             刷新项目
           </button>
-          <button className="logout" aria-label="退出登录" onClick={logout}>
+          {home.features.login && <button className="logout" aria-label="退出登录" onClick={logout}>
             <LogOut />
             退出
-          </button>
+          </button>}
         </div>
         <div className="bottom">
           <span className={'dot ' + (!home.discoveryError ? 'live' : '')} />
           {home.discoveryError
             ? '连接中断'
-            : all.filter((p) => !p.admin && p.online).length + ' 个项目在线'}
+            : all.filter((p) => p.online).length + ' 个项目在线'}
         </div>
       </aside>
       {sync && (
@@ -978,21 +961,18 @@ function App() {
           projects={all}
           target={sync.target}
           initialAgent={sync.agent}
-          close={(count) => {
-            setSync(undefined);
-            if (count) {
-              const message = '已同步 ' + count + ' 条对话';
-              setSyncNotice(message);
-              setNotice(message);
-              void load();
-            }
+          close={() => setSync(undefined)}
+          open={async (id) => {
+            const opened = await api<Entry>('open', { id });
+            setExtra(opened);
+            location.hash = opened.id;
           }}
         />
       )}
       {entry ? (
         <Chat
           key={entry.id}
-          adminTarget={admin?.target}
+          capabilities={home.projects.find((p) => p.target === entry.target)?.capabilities}
           drawer={drawer}
           entry={entry}
           back={() => showDrawer(true)}
@@ -1013,10 +993,10 @@ function App() {
               <PanelLeft />
             </button>
             <div className="grow">
-              {deviceName(device)} · {page.admin ? '管理工作区' : '工作区'}
+              {deviceName(device)} · 工作区
             </div>
             {project && (
-              <Preview key={project.target} target={project.target} adminTarget={admin?.target} />
+              <Preview key={project.target} target={project.target} capabilities={project.capabilities} />
             )}
           </header>
           <div className="startbody">
@@ -1024,35 +1004,25 @@ function App() {
               <div className="hero">
                 <Mark />
               </div>
-              <h1>{page.admin ? '管理工作区' : '新对话'}</h1>
-              {page.admin ? (
-                <p className="admin-description">
-                  {admin
-                    ? '在当前 Agent 本机操作，可管理项目、工具和 Skill。此处不连接远端沙箱。'
-                    : '当前 Agent 未注册管理工作区。'}
-                </p>
-              ) : (
-                <>
-                  <label htmlFor="project">项目</label>
-                  <select
-                    id="project"
-                    value={project?.target || ''}
-                    onChange={(e) => select(e.target.value)}
-                  >
-                    {!project && <option>暂无项目</option>}
-                    {project?.status === 'archived' && (
-                      <option value={project.target}>{name(project.target)} · 已归档</option>
-                    )}
-                    {projects.map((p) => (
-                      <option key={p.target} value={p.target}>
-                        {name(p.target)}
-                        {p.status === 'completed' && ' · 已完成'}
-                        {p.online ? '' : ' · 离线'}
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
+              <h1>新对话</h1>
+              <label htmlFor="project">项目</label>
+              <select
+                id="project"
+                value={project?.target || ''}
+                onChange={(e) => select(e.target.value)}
+              >
+                {!project && <option>暂无项目</option>}
+                {project?.status === 'archived' && (
+                  <option value={project.target}>{name(project.target)} · 已归档</option>
+                )}
+                {projects.map((p) => (
+                  <option key={p.target} value={p.target}>
+                    {name(p.target)}
+                    {p.status === 'completed' && ' · 已完成'}
+                    {p.online ? '' : ' · 离线'}
+                  </option>
+                ))}
+              </select>
               {project && <small className="path">{project.cwd}</small>}
               <label>对话工具</label>
               <div className="agents">
@@ -1070,14 +1040,14 @@ function App() {
                   </button>
                 ))}
               </div>
-              {!available && (!page.admin || admin) && (
+              {!available && (
                 <p className="warn">
                   {!project
                     ? groups.archived.length
                       ? '项目均已归档，可在项目列表中恢复。'
                       : '未发现项目，请检查设备连接。'
                     : !project.online
-                      ? '项目离线，仍可查看对话索引。'
+                      ? '项目离线，重连后可查看原生对话。'
                       : '请在 Connector 注册 codex-acp 或 claude-agent-acp 命令。'}
                 </p>
               )}
@@ -1101,7 +1071,7 @@ function App() {
                   onClick={() => showHistory(project?.target, selected)}
                 >
                   <History />
-                  同步历史
+                  原生对话
                 </button>
               </div>
               {notice && <small>{notice}</small>}

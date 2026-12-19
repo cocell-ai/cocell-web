@@ -12,11 +12,13 @@ export function HistorySync({
   target,
   initialAgent,
   close,
+  open,
 }: {
   projects: Project[];
   target?: string;
   initialAgent?: string;
-  close: (count?: number) => void;
+  close: () => void;
+  open: (id: string) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [picked, pick] = useState('');
@@ -40,7 +42,7 @@ export function HistorySync({
         if (!saving) close();
       }}
     >
-      <h2 id="sync-title">同步历史对话</h2>
+      <h2 id="sync-title">打开原生对话</h2>
       {target ? (
         <p className="history-target">{target}</p>
       ) : (
@@ -82,6 +84,7 @@ export function HistorySync({
             target={project.target}
             agent={agent}
             close={close}
+            open={open}
             saving={saving}
             setSaving={setSaving}
           />
@@ -102,12 +105,14 @@ function HistoryList({
   target,
   agent,
   close,
+  open,
   saving,
   setSaving,
 }: {
   target: string;
   agent: string;
-  close: (count?: number) => void;
+  close: () => void;
+  open: (id: string) => Promise<void>;
   saving: boolean;
   setSaving: (v: boolean) => void;
 }) {
@@ -115,7 +120,6 @@ function HistoryList({
   const [pages, setPages] = useState<(string | undefined)[]>([undefined]);
   const cursor = pages.at(-1);
   const [next, setNext] = useState<string>();
-  const [ids, select] = useState<string[]>([]);
   const [error, fail] = useState('');
   const [loading, setLoading] = useState(true);
   const [retry, refresh] = useState(0);
@@ -125,7 +129,6 @@ function HistoryList({
     setLoading(true);
     fail('');
     update([]);
-    select([]);
     setNext(undefined);
     void api<HistoryPage>(
       'history/list',
@@ -145,13 +148,13 @@ function HistoryList({
       });
     return () => controller.abort();
   }, [target, agent, pages, cursor, retry]);
-  async function submit() {
-    if (!ids.length || saving) return;
+  async function submit(id: string) {
+    if (saving) return;
     setSaving(true);
     fail('');
     try {
-      const { count } = await api<{ count: number }>('history', { target, agent, cursor, ids });
-      close(count);
+      await open(id);
+      close();
     } catch (e) {
       fail((e as Error).message);
     } finally {
@@ -167,23 +170,12 @@ function HistoryList({
           <p>本页暂无对话</p>
         ) : null}
         {rows.map((row) => (
-          <label key={row.sid}>
-            <input
-              type="checkbox"
-              disabled={saving}
-              checked={ids.includes(row.sid)}
-              onChange={(e) =>
-                select(e.target.checked ? [...ids, row.sid] : ids.filter((id) => id !== row.sid))
-              }
-            />
+          <button className="row" type="button" key={row.id} disabled={saving} onClick={() => void submit(row.id)}>
             <span>
               {row.title || '未命名对话'}
-              <small>
-                {row.updated ? new Date(row.updated).toLocaleString() : row.sid}
-                {row.indexed ? ' · 已同步' : ''}
-              </small>
+              {row.updated > 0 && <small>{new Date(row.updated).toLocaleString()}</small>}
             </span>
-          </label>
+          </button>
         ))}
       </div>
       {error && (
@@ -200,7 +192,7 @@ function HistoryList({
           >
             上一页
           </button>
-          <small>第 {pages.length} 页 · 仅选本页</small>
+          <small>第 {pages.length} 页</small>
           <button disabled={saving || loading || !next} onClick={() => setPages([...pages, next])}>
             下一页
           </button>
@@ -208,11 +200,9 @@ function HistoryList({
       )}
       <footer>
         <button disabled={saving} onClick={() => close()}>
-          取消
+          关闭
         </button>
-        <button className="primary" disabled={saving || loading || !ids.length} onClick={submit}>
-          {saving ? '同步中…' : `同步选中（${ids.length}）`}
-        </button>
+        {saving && <small role="status">正在打开…</small>}
       </footer>
     </>
   );

@@ -1,6 +1,6 @@
 import { Service, openService } from './service';
 import { createPortal } from 'react-dom';
-import { localService } from '../shared';
+import { localService, type Project } from '../shared';
 import { Code } from './controls';
 import { useEffect, useRef, useState, useImperativeHandle, type Ref } from 'react';
 import {
@@ -74,14 +74,12 @@ function favorites(target: string): string[] {
 }
 
 export function Browser({
-  adminTarget,
   target,
   initial,
   line,
   standalone,
 }: {
   target: string;
-  adminTarget?: string;
   initial?: string;
   line?: number;
   standalone?: boolean;
@@ -240,19 +238,6 @@ export function Browser({
         {error ? (
           <div role="alert">
             {error}
-            {adminTarget &&
-              adminTarget !== target &&
-              path.startsWith('/') &&
-              path.endsWith('/SKILL.md') && (
-                <a
-                  className="admin-link"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  href={'/?' + new URLSearchParams({ target: adminTarget, file: path })}
-                >
-                  在管理工作区查看 ↗
-                </a>
-              )}
             <button onClick={() => go({ ...view })}>重新加载</button>
           </div>
         ) : entries ? (
@@ -326,8 +311,6 @@ export function Browser({
                   a: ({ children, href }) => {
                     if (!href) return <span>{children}</span>;
                     const service = localService(href);
-                    if (service && target === adminTarget)
-                      return <span title="管理工作区不提供本机服务预览">{children}</span>;
                     if (service)
                       return (
                         <a
@@ -392,32 +375,35 @@ export function Browser({
 export type PreviewLocation = { file?: string; line?: number };
 export function Preview({
   target,
-  adminTarget,
+  capabilities,
   ref: control,
 }: {
   target: string;
-  adminTarget?: string;
+  capabilities?: Project['capabilities'];
   ref?: Ref<(location: PreviewLocation) => void>;
 }) {
-  const admin = target === adminTarget;
   const [initial, select] = useState<PreviewLocation>({});
   const ref = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<'files' | 'web'>();
   function open(location: PreviewLocation) {
     select(location);
-    setTab('files');
+    setTab(capabilities?.files ? 'files' : 'web');
     if (!ref.current?.open) {
       if (matchMedia('(max-width: 800px)').matches) ref.current?.showModal();
       else ref.current?.show();
     }
   }
-  useImperativeHandle(control, () => open, []);
+  useImperativeHandle(control, () => open, [capabilities?.files]);
+  if (!capabilities?.files && !capabilities?.ports) return null;
+  const label = capabilities.files
+    ? capabilities.ports ? '文件与服务预览' : '文件预览'
+    : '服务预览';
   return (
     <>
       <button
         className="icon"
-        aria-label={admin ? '管理文件预览' : '文件与服务预览'}
-        title={admin ? '管理文件预览' : '文件与服务预览'}
+        aria-label={label}
+        title={label}
         onClick={() => open({})}
       >
         <Folder />
@@ -436,7 +422,7 @@ export function Preview({
         >
           <div className="line preview-head">
             {(['files', 'web'] as const)
-              .filter((k) => !admin || k === 'files')
+              .filter((k) => k === 'files' ? capabilities.files : capabilities.ports)
               .map((k) => (
                 <button aria-pressed={tab === k} key={k} onClick={() => setTab(k)}>
                   {k === 'files' ? (
@@ -457,18 +443,17 @@ export function Preview({
               <X />
             </button>
           </div>
-          {tab && (
+          {tab && capabilities.files && (
             <div className="preview-files" hidden={tab !== 'files'}>
               <Browser
                 key={JSON.stringify(initial)}
                 target={target}
-                adminTarget={adminTarget}
                 initial={initial.file}
                 line={initial.line}
               />
             </div>
           )}
-          {tab === 'web' && <Service target={target} />}
+          {tab === 'web' && capabilities.ports && <Service target={target} />}
         </dialog>,
         document.body,
       )}

@@ -22,6 +22,61 @@ type Device = {
 };
 type Action = 'create' | 'rotate' | 'revoke' | 'update';
 type Edit = { action: Action; device?: Device };
+type Pairing = { id: string; name: string; approved: boolean; claimed: boolean };
+
+export function DevicePairing({ code }: { code: string }) {
+  const [pairing, setPairing] = useState<Pairing>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!/^[a-f0-9]{8}$/.test(code)) {
+      setError('确认码无效');
+      return;
+    }
+    const controller = new AbortController();
+    void api<Pairing>('device-pairing?code=' + code, undefined, controller.signal)
+      .then(setPairing)
+      .catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); });
+    return () => controller.abort();
+  }, [code]);
+
+  async function approve(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !pairing || pairing.approved) return;
+    setBusy(true);
+    setError('');
+    try {
+      setPairing(await api<Pairing>('device-pairing', { code }));
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="login">
+      <form onSubmit={approve}>
+        <h1>连接设备</h1>
+        {pairing ? (
+          <>
+            <p>设备：<strong>{pairing.name}</strong>（{pairing.id}）</p>
+            <p>确认码：<strong>{code.toUpperCase()}</strong></p>
+            {pairing.approved
+              ? <p role="status">{pairing.claimed ? '设备已注册。' : '已批准，请回到设备终端完成连接。'}</p>
+              : <>
+                  <p>确认设备终端显示相同的确认码。</p>
+                  <button className="primary" disabled={busy}>允许接入</button>
+                </>}
+          </>
+        ) : !error && <p role="status">正在查询配对申请…</p>}
+        {error && <p role="alert">{error}</p>}
+        <a href="/#devices">返回设备列表</a>
+      </form>
+    </main>
+  );
+}
+
 export function Devices({ projects, refresh }: { projects: Project[]; refresh: () => void }) {
   const [items, setItems] = useState<Device[]>();
   const [edit, setEdit] = useState<Edit>();
@@ -135,7 +190,7 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
       {items?.length === 0 && <div className="empty">还没有设备</div>}
       {items?.map((d) => {
         const open = expanded === d.id;
-        const count = projects.filter((p) => p.target.split('/')[0] === d.id && !p.admin).length;
+        const count = projects.filter((p) => p.target.split('/')[0] === d.id).length;
         const admin = d.role === 'admin';
         return (
           <div className="device-record" key={d.id}>
@@ -225,7 +280,7 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
               {copied ? '已复制' : '复制令牌'}
             </button>
             <p>在目标设备运行以下命令，按提示输入令牌。</p>
-            <code>cocell connect --device {receipt.id} --server &lt;Server URL&gt; --token -</code>
+            <code>cocell connect --server &lt;Server URL&gt; --token -</code>
             <div className="dialog-actions">
               <button className="primary" onClick={close}>
                 已保存，关闭

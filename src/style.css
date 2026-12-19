@@ -1613,27 +1613,6 @@ input {
   }
 }
 
-.admin-entry {
-  flex: none;
-  width: 100%;
-  justify-content: flex-start;
-  font-size: 12px;
-  color: #5c654f;
-  min-height: 44px;
-  padding: 8px 11px;
-}
-.admin-entry small {
-  margin-left: auto;
-  font-weight: 400;
-}
-.admin-entry[aria-pressed='true'] {
-  background: var(--tint);
-}
-.admin-description {
-  color: #67695e;
-  line-height: 1.8;
-}
-
 .history-sync {
   margin: 6px 0 -8px;
   color: var(--muted);
@@ -1745,7 +1724,7 @@ input {
   justify-content: space-between;
   margin-top: 8px;
 }
-.history-options label {
+.history-options .row {
   border-top: 1px solid var(--line);
   padding: 12px 0;
   line-height: 1.45;

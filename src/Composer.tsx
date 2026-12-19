@@ -37,7 +37,6 @@ export function Composer({
 }: Props) {
   const { id } = entry;
   const [error, setError] = useState('');
-  const request = useRef<{ id: string; payload: string }>(undefined);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -95,17 +94,14 @@ export function Composer({
     try {
       if (!id) {
         const source = location.hash;
-        const message = { text, image: image || undefined, file, configOptions: initial?.() };
-        const payload = JSON.stringify(message);
-        if (request.current?.payload !== payload)
-          request.current = { id: crypto.randomUUID(), payload };
         const result = await api<Entry>('new', {
           target: entry.target,
           agent: entry.agent,
-          requestId: request.current.id,
-          ...message,
+          text,
+          image: image || undefined,
+          file,
+          configOptions: initial?.(),
         });
-        request.current = undefined;
         try {
           if (localStorage.getItem(draftKey) === draft) localStorage.removeItem(draftKey);
         } catch {}

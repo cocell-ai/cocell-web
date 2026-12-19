@@ -44,7 +44,6 @@ export function open(e: Entry) {
 }
 
 type FirstPrompt = {
-  requestId: string;
   text: string;
   image?: string;
   file?: TextAttachment;
@@ -77,14 +76,7 @@ function validatePrompt(room: Room, text: string, image?: string, file?: TextAtt
     throw new Problem('当前对话不支持此图片');
 }
 
-const creating = new Map<string, Promise<Entry>>();
-const createdRequests = new Map<string, Entry>();
 export async function create(target: string, agent: string, first: FirstPrompt) {
-  if (
-    typeof first.requestId !== 'string' ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(first.requestId)
-  )
-    throw new Problem('请刷新页面后发送首条消息');
   if (typeof first.text !== 'string' || (!first.text.trim() && !first.image && !first.file))
     throw new Problem('请填写消息');
   if (
@@ -96,27 +88,8 @@ export async function create(target: string, agent: string, first: FirstPrompt) 
       ))
   )
     throw new Problem('无效的对话设置');
-  const id = first.requestId;
-  const existing = createdRequests.get(id);
-  if (existing) {
-    if (existing.target !== target || existing.agent !== agent) throw new Problem('重复请求');
-    return existing;
-  }
-  if (!creating.has(id)) {
-    creating.set(
-      id,
-      start(target, agent, undefined, first)
-        .then((room) => {
-          createdRequests.set(id, room.entry);
-          if (createdRequests.size > 512) createdRequests.delete(createdRequests.keys().next().value!);
-          return room.entry;
-        })
-        .finally(() => creating.delete(id)),
-    );
-  }
-  const created = await creating.get(id)!;
-  if (created.target !== target || created.agent !== agent) throw new Problem('重复请求');
-  return created;
+  const room = await start(target, agent, undefined, first);
+  return room.entry;
 }
 
 export async function draft(target: string, agent: string) {

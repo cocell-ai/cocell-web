@@ -8,7 +8,6 @@ export type Project = {
   connected?: boolean;
   status: 'active' | 'completed' | 'archived' | 'pending' | 'failed';
   managed?: boolean;
-  admin?: boolean;
   capabilities?: { files?: true; ports?: true };
   completedAt: number | null;
 };

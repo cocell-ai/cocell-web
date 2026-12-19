@@ -6,7 +6,6 @@ import { pipeline } from 'node:stream/promises';
 import { ApiError, listProjectFiles, openProjectFile, proxyProjectService } from '@cocell/cli/api';
 import { localService } from '../shared.ts';
 import { projects } from './catalog.ts';
-import { bindingFor } from './cellbox.ts';
 import { localMode, socketPath, webToken } from './mode.ts';
 import { Problem } from './room.ts';
 
@@ -19,18 +18,15 @@ let localPort: number | undefined;
 function checked(target: string, capability: 'files' | 'ports') {
   const project = projects().find((p) => p.target === target);
   if (!project?.online) throw new Problem('项目已离线，请刷新项目列表');
-  if (!project.capabilities?.[capability] || (capability === 'ports' && project.admin))
+  if (!project.capabilities?.[capability])
     throw new Problem('此项目未启用所需的预览能力');
   return project;
 }
 
 export async function file(url: URL, res: ServerResponse) {
   const target = url.searchParams.get('target') || '';
-  const project = checked(target, 'files');
-  let path = url.searchParams.get('path') || '';
-  const roots = [project.cwd, ...(!localMode && bindingFor(target) ? ['/home/agent/workspace'] : [])];
-  const root = roots.find((root) => path.startsWith(root + '/'));
-  if (root) path = path.slice(root.length + 1);
+  checked(target, 'files');
+  const path = url.searchParams.get('path') || '';
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   const { signal } = controller;

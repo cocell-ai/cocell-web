@@ -1,12 +1,8 @@
-import { syncBindings } from './cellbox.ts';
 import { listDeviceProjects, listProjects, type ProjectInfo } from '@cocell/cli/api';
 import type { Project } from '../shared.ts';
 import { localMode, socketPath } from './mode.ts';
 
 let catalog = new Map<string, ProjectInfo>();
-export function tracksExec(target: string) {
-  return !!catalog.get(target)?.lifecycle;
-}
 export function hasCommand(target: string, command: string) {
   const item = catalog.get(target);
   return !!item?.online && !discoveryError && item.commands.includes(command);
@@ -22,7 +18,6 @@ async function discover() {
   try {
     const items = localMode ? await listDeviceProjects('local', socketPath) : await listProjects();
     const next = new Map(items.map((item) => [item.device + '/' + item.project, item]));
-    if (!localMode) syncBindings(items);
     catalog = next;
     discoveryError = false;
   } catch {
@@ -37,7 +32,6 @@ export function projects(): Project[] {
       target,
       cwd: p.cwd,
       agents: p.commands.filter((c) => /^(?:acp|[\w.-]+-acp)$/.test(c)),
-      admin: p.project === 'admin' && p.commands.includes('cocell-admin-read'),
       connected: !discoveryError && p.online,
       online: !discoveryError && p.online && (status === 'active' || status === 'completed'),
       status,

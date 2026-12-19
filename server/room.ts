@@ -1,5 +1,4 @@
-import { projectMcpServers } from './cellbox.ts';
-import { openExec } from '@cocell/cli/api';
+import { openDeviceExec } from '@cocell/cli/api';
 import { Readable, Writable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import {
@@ -16,7 +15,7 @@ import {
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
 import type { EventData, Question, Skill, TextAttachment } from '../shared.ts';
-import { projects, tracksExec } from './catalog.ts';
+import { discoveryError, projects } from './catalog.ts';
 import { change, markOpened, remember, type NativeEntry as Entry } from './sessions.ts';
 import { socketPath } from './mode.ts';
 
@@ -29,7 +28,6 @@ type Answer = {
 type Listener = (event: EventData) => void;
 const rooms = new Map<string, Room>();
 const loading = new Map<string, Promise<Room>>();
-let workers = 0;
 export function active(id: string) {
   return rooms.get(id);
 }
@@ -137,7 +135,7 @@ export async function draft(target: string, agent: string) {
       options: response?.configOptions ?? [],
     };
   } finally {
-    if (!worker.key) worker.close();
+    worker.inFlight--;
   }
 }
 export function draftSkills(target: string, agent: string) {
@@ -182,7 +180,7 @@ export async function history(target: string, agent: string, cursor?: string) {
     if (error instanceof Problem) throw error;
     throw new Problem('无法读取原生对话，请检查工具登录状态和项目权限');
   } finally {
-    if (!worker.key) worker.close();
+    worker.inFlight--;
   }
 }
 
@@ -204,13 +202,14 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     r.image = !!init.agentCapabilities?.promptCapabilities?.image;
     const api = worker.conn.agent;
     const cwd = project.cwd;
-    const mcpServers = projectMcpServers(target, cwd);
     if (e) {
+      await worker.waitForSession(e.sid);
+      projectFor(target, agent, cwd);
       if (!init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持历史回放');
       worker.bind(r, e);
       const response = await api.request(
         'session/load',
-        { cwd, mcpServers, sessionId: e.sid },
+        { cwd, mcpServers: [], sessionId: e.sid },
         deadline(),
       );
       r.options = response.configOptions ?? [];
@@ -220,7 +219,8 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       const configOptions = init.agentCapabilities?.sessionCapabilities?.options
         ? first.configOptions
         : undefined;
-      const params: NewSessionRequest = { cwd, mcpServers, configOptions };
+      projectFor(target, agent, cwd);
+      const params: NewSessionRequest = { cwd, mcpServers: [], configOptions };
       const response = await api.request('session/new', params, deadline());
       if (worker.closed || r.closed) throw new Problem('Agent 已断开');
       r.options = response.configOptions ?? [];
@@ -233,6 +233,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       r.send(text, first.image, first.file);
     }
     if (worker.closed || r.closed) throw new Problem('Agent 已断开');
+    projectFor(target, agent, cwd);
     rooms.set(r.entry.id, r);
     markOpened(r.entry);
     return r;
@@ -240,58 +241,68 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     r.close();
     if (err instanceof Problem) throw err;
     throw new Problem('ACP 连接失败，请检查适配器、登录状态和项目权限');
+  } finally {
+    worker.inFlight--;
   }
 }
 function deadline() {
   return { cancellationSignal: AbortSignal.timeout(30000), stopWaitingOnCancel: true };
 }
-// Only explicitly shared commands have a common executable and trust boundary
-// across a device. Ordinary Host registrations remain isolated.
 const shared = new Map<string, Worker>();
-function sharedKey(target: string, agent: string) {
-  // A device-wide process cannot tell the Connector which project is busy.
-  if (tracksExec(target)) return '';
-  return agent.startsWith('shared-') ? target.split('/')[0] + '/' + agent : '';
-}
 function acquire(target: string, agent: string) {
-  const key = sharedKey(target, agent);
-  const existing = shared.get(key);
-  if (existing) return existing;
-  if (workers >= 16) throw new Problem('连接数已达上限，请稍后再试');
-  const worker = new Worker(target, agent, key);
-  if (key) shared.set(key, worker);
+  const device = target.split('/')[0];
+  const key = device + '/' + agent;
+  let worker = shared.get(key);
+  if (worker) shared.delete(key);
+  else {
+    if (shared.size >= 16) {
+      const idle = [...shared.values()].find((candidate) => candidate.idle);
+      if (!idle) throw new Problem('连接数已达上限，请稍后再试');
+      idle.close();
+    }
+    worker = new Worker(device, agent, key);
+  }
+  shared.set(key, worker);
+  worker.inFlight++;
   return worker;
 }
-export function warm() {
+
+export function reconcileWorkers() {
+  if (discoveryError) return;
+  const current = new Map(projects().filter((project) => project.online).map((project) => [project.target, project]));
   const wanted = new Set<string>();
-  for (const p of projects())
-    if (p.online)
-      for (const agent of p.agents) {
-        const key = sharedKey(p.target, agent);
-        if (!key || wanted.has(key)) continue;
-        wanted.add(key);
-        if (!shared.has(key) && workers < 16) {
-          void acquire(p.target, agent).ready.catch(() =>
-            console.warn('ACP initialization failed', key),
-          );
-        }
-      }
-  for (const [key, worker] of shared) if (!wanted.has(key) && !worker.sessions.size) worker.close();
+  for (const project of current.values()) {
+    const device = project.target.split('/')[0];
+    for (const agent of project.agents) wanted.add(device + '/' + agent);
+  }
+  for (const room of rooms.values()) {
+    const { target, cwd, agent } = room.entry;
+    const project = current.get(target);
+    if (!project || project.cwd !== cwd || !project.agents.includes(agent))
+      room.close('项目已变更或离线，请重新打开对话');
+  }
+  for (const [key, worker] of shared) {
+    if (!wanted.has(key)) worker.close();
+  }
 }
 class Worker {
   conn: ClientConnection;
-  execution: ReturnType<typeof openExec>;
+  execution: ReturnType<typeof openDeviceExec>;
   ready: Promise<InitializeResponse>;
   sessions = new Map<string, Room>();
+  private closingSessions = new Map<string, Promise<unknown>>();
+  inFlight = 0;
+  get idle() {
+    return this.inFlight === 0 && !this.sessions.size && !this.closingSessions.size;
+  }
   // Some agents publish their commands before session/new returns its session ID.
   private earlyCommands = new Map<string, SessionUpdate>();
   closed = false;
   key: string;
-  constructor(target: string, agent: string, key: string) {
+  constructor(device: string, agent: string, key: string) {
     this.key = key;
-    const execution = openExec(target, agent, [], undefined, socketPath);
+    const execution = openDeviceExec(device, agent, [], undefined, socketPath);
     this.execution = execution;
-    workers++;
     execution.stderr.resume();
     execution.stdin.on('error', () => {});
     const closed = () => this.close('Agent 连接中断，请重新打开对话');
@@ -365,27 +376,28 @@ class Worker {
       room.update(early);
     }
   }
+  waitForSession(sessionId: string) {
+    return this.closingSessions.get(sessionId);
+  }
   release(room: Room) {
-    if (!this.key) {
-      this.close();
-      return;
-    }
     if (!room.entry || this.sessions.get(room.entry.sid) !== room) return;
     const sessionId = room.entry.sid;
     this.sessions.delete(sessionId);
-    if (!this.closed)
-      void this.ready
+    if (!this.closed) {
+      const closing = this.ready
         .then((init) => {
           if (init.agentCapabilities?.sessionCapabilities?.close)
             return this.conn.agent.request('session/close', { sessionId }, deadline());
         })
-        .catch(() => console.warn('ACP session close failed', this.key));
+        .catch(() => console.warn('ACP session close failed', this.key))
+        .finally(() => this.closingSessions.delete(sessionId));
+      this.closingSessions.set(sessionId, closing);
+    }
   }
   close(reason = 'Agent 连接中断，请重新打开对话') {
     if (this.closed) return;
     this.closed = true;
-    workers--;
-    if (this.key) shared.delete(this.key);
+    if (shared.get(this.key) === this) shared.delete(this.key);
     for (const r of this.sessions.values()) r.close(reason);
     this.sessions.clear();
     this.conn.close();
@@ -544,6 +556,8 @@ export class Room {
     this.emit();
   }
   send(text: string, image?: string, file?: TextAttachment) {
+    const { target, agent, cwd } = this.entry;
+    projectFor(target, agent, cwd);
     validatePrompt(this, text, image, file);
     if (this.changing) throw new Problem('请等待设置完成');
     if (this.busy) throw new Problem('当前对话正在生成');
@@ -593,8 +607,13 @@ export class Room {
         this.busy = false;
         const next = this.queued;
         this.queued = undefined;
-        if (next && completed && !this.closed) this.send(next);
-        else if (next && !this.closed) {
+        if (next && completed && !this.closed) {
+          try {
+            this.send(next);
+          } catch {
+            this.close('项目或工具已变更，未发送排队消息');
+          }
+        } else if (next && !this.closed) {
           this.update({
             sessionUpdate: 'notice',
             severity: 'warning',
@@ -640,6 +659,7 @@ export class Room {
 
     if (this.entry && rooms.get(this.entry.id) === this) rooms.delete(this.entry.id);
     for (const id of this.pending.keys()) this.answer(id, {});
+    if (this.busy && !this.worker.closed) void this.cancel().catch(() => {});
     this.busy = false;
     this.error = reason;
     this.emit();

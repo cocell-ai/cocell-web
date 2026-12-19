@@ -17,7 +17,7 @@ import {
   open,
   history,
   Problem,
-  warm,
+  reconcileWorkers,
 } from './room.ts';
 import type { EventData } from '../shared.ts';
 
@@ -91,6 +91,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url || '/', 'http://localhost');
   const path = url.pathname;
   res.setHeader('Cache-Control', 'no-store');
+  if (url.searchParams.has('pair')) res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader(
     'Content-Security-Policy',
@@ -118,7 +119,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     res.end(bytes);
     return;
   }
-  if (localMode && ['/api/devices', '/api/device', '/api/login', '/api/logout'].includes(path))
+  if (localMode && ['/api/devices', '/api/device', '/api/device-pairing', '/api/login', '/api/logout'].includes(path))
     return json(res, {}, 404);
   if (req.method === 'POST' && req.headers['content-type'] !== 'application/json')
     return json(res, {}, 415);
@@ -152,6 +153,19 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (logins && (!session || !(await logins.has(digest(session)))))
     return path === '/api/home' ? json(res, { login: true }) : json(res, { error: '请登录' }, 401);
+  if (path === '/api/device-pairing' && (req.method === 'GET' || req.method === 'POST')) {
+    const code = req.method === 'GET' ? url.searchParams.get('code') : (await input(req)).code;
+    if (typeof code !== 'string' || !/^[a-f0-9]{8}$/.test(code))
+      return json(res, { error: '确认码无效' }, 400);
+    const target = 'device-pairings/' + code;
+    try {
+      return json(res, req.method === 'GET' ? await core(target) : await core(target + '/approve', 'POST'));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404)
+        return json(res, { error: '配对已过期或不存在，请在设备上重新发起' }, 404);
+      throw error;
+    }
+  }
   if (req.method === 'GET' && (path === '/api/files' || path === '/api/file')) {
     if (!allowedTarget(url.searchParams.get('target'))) return json(res, {}, 403);
     return file(url, res);
@@ -236,6 +250,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (path === '/api/refresh') {
     await refresh();
+    reconcileWorkers();
     return json(res, {
       status: b?.target ? projects().find((p) => p.target === b.target)?.status : undefined,
     });
@@ -317,6 +332,6 @@ server.on('upgrade', (req, socket, head) => {
   else socket.destroy();
 });
 await startLocalPreview();
-void refresh().then(warm);
-setInterval(() => void refresh().then(warm), 15000).unref();
+void refresh().then(reconcileWorkers);
+setInterval(() => void refresh().then(reconcileWorkers), 15000).unref();
 server.listen(Number(process.env.PORT || 7320), localMode ? '127.0.0.1' : process.env.COCELL_WEB_BIND || '127.0.0.1');

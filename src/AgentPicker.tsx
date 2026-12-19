@@ -8,10 +8,10 @@ export const deviceName = (id: string) =>
   id.length <= 2 ? id.toUpperCase() : id[0].toUpperCase() + id.slice(1);
 
 export function route(hash: string) {
-  if (hash === 'devices') return { device: '', create: false, session: '', admin: false };
-  const match = /^agent\/([\w.-]+)(\/new|\/admin)?$/.exec(hash);
+  if (hash === 'devices') return { device: '', create: false, session: '' };
+  const match = /^agent\/([\w.-]+)(\/new)?$/.exec(hash);
   if (match)
-    return { device: match[1], create: !!match[2], admin: match[2] === '/admin', session: '' };
+    return { device: match[1], create: !!match[2], session: '' };
   return { device: '', create: false, session: hash === 'new' ? '' : hash };
 }
 
@@ -40,7 +40,7 @@ export function AgentPicker({
   for (const [id, items] of groups) {
     const count = items.filter((p) => p.online).length;
     const title = deviceName(id);
-    const visible = items.filter((p) => !p.admin && p.status !== 'archived');
+    const visible = items.filter((p) => p.status !== 'archived');
     const summary = visible
       .slice(0, 3)
       .map((p) => p.target)

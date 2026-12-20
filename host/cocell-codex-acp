@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+# codex-acp invokes CODEX_PATH to start the app-server. Release the native writer
+# promptly after session/close unsubscribes from the thread.
+if [ -n "${COCELL_NATIVE_CODEX_EXECUTABLE:-}" ]; then
+  if [ "${1:-}" = app-server ]; then
+    shift
+    exec "$COCELL_NATIVE_CODEX_EXECUTABLE" app-server -c thread_unload_delay_secs=0 "$@"
+  fi
+  exec "$COCELL_NATIVE_CODEX_EXECUTABLE" "$@"
+fi
+export COCELL_NATIVE_CODEX_EXECUTABLE="${CODEX_PATH:-codex}"
+export CODEX_PATH="$(realpath -- "$0")"
+exec codex-acp "$@"

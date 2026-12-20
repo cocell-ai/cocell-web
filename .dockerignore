@@ -4,3 +4,7 @@
 !package.json
 !shared.ts
 !scripts/
+!host/
+host/*
+!host/cocell-chat
+!host/cocell-codex-acp

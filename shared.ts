@@ -23,6 +23,7 @@ export type HistoryPage = {
   sessions: Pick<Entry, 'id' | 'title' | 'updated'>[];
   next?: string | null;
 };
+export type ConversationHistory = { entry: Entry; items: Message[]; next?: string; liveId?: string };
 export type Recent = Entry & { busy?: boolean; waiting?: boolean };
 export type Skill = { name: string; description: string };
 export type TextAttachment = { name: string; text: string };
@@ -30,6 +31,9 @@ export type State = {
   skillsVersion?: number;
   embeddedContext?: boolean;
   busy: boolean;
+  steerTurn?: string;
+  canRelease?: boolean;
+  released?: boolean;
   image?: boolean;
   queued?: string;
   context?: number;
@@ -38,11 +42,23 @@ export type State = {
 };
 export type EventData = {
   reset?: boolean;
+  liveId?: string;
   from: number;
   items: Message[];
   state: State;
   title: string;
 };
+
+const mediaTypes = new Map(Object.entries({
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon', pdf: 'application/pdf',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/mp4',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', flac: 'audio/flac',
+}));
+
+export function filePreviewType(path: string) {
+  return mediaTypes.get(path.split('.').at(-1)?.toLowerCase() || '');
+}
 
 // A local hostname is a display alias. Cellbox receives only the project's port and path.
 export function localService(href: string) {

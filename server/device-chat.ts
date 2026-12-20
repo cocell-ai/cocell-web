@@ -1,0 +1,144 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { once } from 'node:events';
+import { chatSocket } from './chat-socket.ts';
+import { input, json } from './chat-http.ts';
+import { discoveryError, refreshProjects } from './device-catalog.ts';
+import { entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
+import { active, closeWorkers, conversation, create, draft, draftSkills, history, projectFor,
+  reconcileWorkers, send, subscribe, warmWorkers } from './room.ts';
+import { closeHistoryReader } from './codex-history.ts';
+import { Problem } from './problem.ts';
+import type { EventData } from '../shared.ts';
+
+const directory = dirname(chatSocket);
+mkdirSync(directory, { recursive: true, mode: 0o700 });
+const stat = lstatSync(directory);
+if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
+  throw Error('The chat socket requires a private directory owned by the device user');
+initializeAddresses(join(directory, 'chat-address.key'));
+
+function events(res: ServerResponse, e: NativeEntry) {
+  projectFor(e.target, e.agent, e.cwd);
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+  function push(data: EventData) {
+    if (res.writableLength > 4 * 1024 * 1024) return res.destroy();
+    res.write('data: ' + JSON.stringify(data) + '\n\n');
+  }
+  const heartbeat = setInterval(() => res.write('event: ping\ndata: 1\n\n'), 15000);
+  const unsubscribe = subscribe(e, push);
+  res.once('close', () => {
+    unsubscribe();
+    clearInterval(heartbeat);
+  });
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse) {
+  const url = new URL(req.url!, 'http://device');
+  const path = url.pathname;
+  if (req.method === 'GET' && path === '/recent') {
+    const device = url.searchParams.get('device') || '';
+    if (!/^[\w.-]{1,64}$/.test(device)) throw new Problem('无效的设备');
+    const selected = url.searchParams.get('selected');
+    const chosen = selected ? active(selected)?.entry ?? entry(selected) : undefined;
+    const { rows, more } = recent(Number(url.searchParams.get('limit')) || 100, device);
+    if (chosen?.target.startsWith(device + '/') && !rows.some((row) => row.id === chosen.id)) rows.push(chosen);
+    return json(res, { more, sessions: rows.map((row) => {
+      const room = active(row.id);
+      return { ...visible(row), busy: !!room?.busy, waiting: !!room?.pending.size };
+    }) });
+  }
+  if (req.method === 'GET' && (path === '/events' || path === '/history')) {
+    const id = url.searchParams.get(path === '/history' ? 'selected' : 'id') || '';
+    const e = active(id)?.entry ?? entry(id);
+    if (!e) throw new Problem('找不到对话，请从原生对话列表重新打开', 404);
+    if (discoveryError) await refreshProjects();
+    if (res.destroyed) return;
+    if (path === '/events') return events(res, e);
+    const cursor = url.searchParams.get('cursor') || undefined;
+    if (cursor && cursor.length > 4096) throw new Problem('无效的分页参数');
+    return json(res, await conversation(e, cursor));
+  }
+  if (req.method !== 'POST') return json(res, {}, 404);
+  const b = await input(req, path === '/new' || path === '/send' ? 2 << 20 : undefined);
+  await refreshProjects();
+  reconcileWorkers();
+  if (res.destroyed) return;
+  if (path === '/new') return json(res, visible(await create(b.target, b.agent, b)));
+  if (path === '/draft') return json(res, await draft(b.target, b.agent));
+  if (path === '/skills' && !b.id) return json(res, draftSkills(b.target, b.agent));
+  if (path === '/history/list') {
+    if (b.cursor !== undefined && typeof b.cursor !== 'string') throw new Problem('无效的分页参数');
+    return json(res, await history(b.target, b.agent, b.cursor));
+  }
+  const e = typeof b.id === 'string' && (active(b.id)?.entry ?? entry(b.id));
+  if (!e) throw new Problem('找不到对话，请从原生对话列表重新打开', 404);
+  if (path === '/open') return json(res, (await conversation(e)).entry);
+  if (path === '/send') {
+    await send(e, b);
+    return json(res, {});
+  }
+  const room = active(e.id);
+  if (!room) {
+    if (path === '/skills' || (path === '/options' && !b.configId)) return json(res, []);
+    throw new Problem('当前会话没有进行中的 Web 交互', 409);
+  }
+  switch (path) {
+    case '/skills':
+      return json(res, room.skills);
+    case '/options':
+      if (b.configId) await room.configure(b.configId, b.value);
+      return json(res, room.options);
+    case '/queue':
+      if (b.text !== undefined && (typeof b.text !== 'string' || !b.text.trim())) throw new Problem('请填写消息');
+      room.queue(b.text?.trim());
+      break;
+    case '/steer':
+      await room.steer(b.turn, typeof b.text === 'string' ? b.text.trim() : b.text);
+      break;
+    case '/cancel':
+      await room.cancel();
+      break;
+    case '/answer':
+      if (!b.answer || typeof b.answer !== 'object' || !room.answer(b.question, b.answer))
+        throw new Problem('问题已失效');
+      break;
+    case '/release':
+      return json(res, await room.releaseForNative());
+    default:
+      return json(res, {}, 404);
+  }
+  json(res, {});
+}
+
+const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  void handle(req, res).catch((error) => {
+    if (res.destroyed) return;
+    if (res.headersSent) return res.destroy();
+    json(res, { error: error instanceof Problem ? error.message : '设备对话服务暂时不可用' },
+      error instanceof Problem ? error.status : 500);
+  });
+});
+process.umask(0o077);
+server.listen(chatSocket);
+await once(server, 'listening');
+chmodSync(chatSocket, 0o600);
+
+async function refreshWorkers() {
+  await refreshProjects();
+  reconcileWorkers();
+  warmWorkers();
+}
+void refreshWorkers();
+const scan = setInterval(() => void refreshWorkers(), 5000);
+function stop() {
+  clearInterval(scan);
+  closeHistoryReader();
+  closeWorkers();
+  server.close();
+  server.closeAllConnections();
+}
+process.once('SIGTERM', stop);
+process.once('SIGINT', stop);

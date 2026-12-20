@@ -8,7 +8,7 @@ import { Composer, FirstMessage } from './Composer';
 import { api } from './api';
 import { X } from 'lucide-react';
 import { Preview, Browser, fileLocation, type PreviewLocation } from './preview';
-import { useState, useRef, useEffect, type FormEvent } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowRight,
@@ -29,10 +29,11 @@ import {
   Search,
   History,
   ArrowDown,
+  Terminal,
 } from 'lucide-react';
 import { Transcript } from '@cocell/acp-chat';
 import '@cocell/acp-chat/style.css';
-import type { Entry, Project, Recent, Message, EventData, State } from '../shared.ts';
+import type { Entry, Project, Recent, Message, EventData, State, ConversationHistory } from '../shared.ts';
 import { Ask } from './forms.tsx';
 import './style.css';
 import './reading.css';
@@ -130,10 +131,15 @@ function Chat({
   const [title, setTitle] = useState(entry.title);
   const [items, setItems] = useState<Message[]>([]);
   const [state, setState] = useState<State>({ busy: false, questions: [] });
-  const [limit, expand] = useState(80);
+  const [older, setOlder] = useState(false);
+  const [paging, setPaging] = useState(false);
+  const loadOlder = useRef<() => void>(null);
+  const restoreScroll = useRef<{ height: number; top: number }>(undefined);
   const [status, setStatus] = useState('正在加载对话…');
   const [error, setError] = useState('');
   const [version, reconnect] = useState(0);
+  const [releasing, setReleasing] = useState(false);
+  const [nativeSession, setNativeSession] = useState('');
   const [away, setAway] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   const sticky = useRef(true);
@@ -166,6 +172,70 @@ function Chat({
     let timer: number;
     let failures = 0;
     let lastEvent = 0;
+    const lifetime = new AbortController();
+    let pageRequest: AbortController | undefined;
+    let historyRequest: AbortController | undefined;
+    let history: ConversationHistory | undefined;
+    let liveId: string | undefined;
+    let receivedState = false;
+    function path(cursor?: string) {
+      const query = new URLSearchParams({ selected: id });
+      if (cursor) query.set('cursor', cursor);
+      return 'history?' + query;
+    }
+    async function refreshHistory(signal: AbortSignal) {
+      pageRequest?.abort();
+      historyRequest?.abort();
+      const request = new AbortController();
+      historyRequest = request;
+      const cancel = AbortSignal.any([signal, request.signal]);
+      setPaging(false);
+      try {
+        const page = await api<ConversationHistory>(path(), undefined,
+          AbortSignal.any([cancel, AbortSignal.timeout(30000)]));
+        if (cancel.aborted) return;
+        history = page;
+        if (page.entry.title) setTitle(page.entry.title);
+        setOlder(!!page.next);
+        if (typing === undefined) draw();
+      } catch (error) {
+        if (!cancel.aborted) throw error;
+      } finally {
+        if (historyRequest === request) historyRequest = undefined;
+      }
+    }
+    function render(live: Message[]) {
+      if (!history || (receivedState && liveId !== history.liveId)) return;
+      setItems([...history.items, ...live]);
+    }
+    loadOlder.current = async () => {
+      if (!history?.next || pageRequest || historyRequest) return;
+      const previous = history;
+      const request = new AbortController();
+      pageRequest = request;
+      setPaging(true);
+      setError('');
+      try {
+        const page = await api<ConversationHistory>(path(previous.next), undefined,
+          AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(30000)]));
+        if (request.signal.aborted || lifetime.signal.aborted || previous !== history) return;
+        const element = scroll.current;
+        if (element) {
+          restoreScroll.current = { height: element.scrollHeight, top: element.scrollTop };
+          sticky.current = false;
+        }
+        history = { ...previous, items: [...page.items, ...previous.items], next: page.next };
+        setOlder(!!page.next);
+        if (typing === undefined) draw();
+      } catch (e) {
+        if (!request.signal.aborted && !lifetime.signal.aborted) setError((e as Error).message);
+      } finally {
+        if (pageRequest === request) {
+          pageRequest = undefined;
+          if (!lifetime.signal.aborted) setPaging(false);
+        }
+      }
+    };
     // Pace only the live assistant tail. History and reconnect snapshots are complete.
     let messages: Message[] = [];
     let shown = 0;
@@ -185,7 +255,7 @@ function Chat({
         matchMedia('(prefers-reduced-motion: reduce)').matches
       ) {
         shown = last?.kind === 'agent' ? last.text.length : 0;
-        setItems(messages);
+        render(messages);
         return;
       }
       const remaining = last.text.length - shown;
@@ -195,10 +265,10 @@ function Chat({
         shown += part.index + part.segment.length;
       }
       if (shown >= last.text.length) {
-        setItems(messages);
+        render(messages);
         return;
       }
-      setItems([...messages.slice(0, -1), { ...last, text: last.text.slice(0, shown) }]);
+      render([...messages.slice(0, -1), { ...last, text: last.text.slice(0, shown) }]);
       typing = window.setTimeout(draw, 32);
     }
     function updateMessages(data: EventData) {
@@ -223,6 +293,7 @@ function Chat({
     function stop() {
       clearTimeout(timer);
       opening?.abort();
+      historyRequest?.abort();
       opening = undefined;
       source?.close();
       source = undefined;
@@ -246,7 +317,9 @@ function Chat({
       const request = new AbortController();
       opening = request;
       try {
-        await api('open', { id }, AbortSignal.any([request.signal, AbortSignal.timeout(35000)]));
+        receivedState = false;
+        messages = [];
+        await refreshHistory(request.signal);
         if (request.signal.aborted) return;
         opening = undefined;
         const stream = new EventSource('/api/events?id=' + id);
@@ -265,10 +338,18 @@ function Chat({
           alive();
           failures = 0;
           const data: EventData = JSON.parse(e.data);
-          setTitle(data.title);
+          if (data.title) setTitle(data.title);
           setState(data.state);
           setStatus('');
+          if (data.liveId) setNativeSession('');
+          liveId = data.liveId;
+          receivedState = true;
           updateMessages(data);
+          if (data.reset && history?.liveId !== liveId) {
+            void refreshHistory(lifetime.signal).catch((error) => {
+              if (!lifetime.signal.aborted) setError((error as Error).message);
+            });
+          }
           if (
             data.reset ||
             data.state.questions.length ||
@@ -298,6 +379,9 @@ function Chat({
     setError('');
     void connect();
     return () => {
+      lifetime.abort();
+      pageRequest?.abort();
+      loadOlder.current = null;
       stop();
       clearTimeout(typing);
       window.removeEventListener('offline', offline);
@@ -306,6 +390,18 @@ function Chat({
       document.removeEventListener('visibilitychange', resume);
     };
   }, [id, version]);
+  async function release() {
+    setError('');
+    setReleasing(true);
+    try {
+      const result = await api<{ sessionId: string }>('release', { id });
+      setNativeSession(result.sessionId);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setReleasing(false);
+    }
+  }
   const bottom = () => {
     const el = scroll.current;
     if (el) {
@@ -314,8 +410,13 @@ function Chat({
       setAway(false);
     }
   };
-  useEffect(() => {
-    if (sticky.current) bottom();
+  useLayoutEffect(() => {
+    const previous = restoreScroll.current;
+    const element = scroll.current;
+    if (previous && element) {
+      restoreScroll.current = undefined;
+      element.scrollTop = previous.top + element.scrollHeight - previous.height;
+    } else if (sticky.current) bottom();
   }, [items, state]);
   return (
     <section className="chat" inert={drawer}>
@@ -334,7 +435,16 @@ function Chat({
           <strong>{title || '新对话'}</strong>
         </div>
         <Preview ref={preview} target={entry.target} capabilities={capabilities} />
-        <button className="icon" aria-label="重新连接" onClick={() => reconnect((v) => v + 1)}>
+        {state.canRelease && !status && (
+          <button className="icon" aria-label="释放给原生客户端" title="释放给原生客户端"
+            disabled={releasing} onClick={() => void release()}>
+            <Terminal />
+          </button>
+        )}
+        <button className="icon" aria-label="重新连接" onClick={() => {
+          setNativeSession('');
+          reconnect((v) => v + 1);
+        }}>
           <RefreshCw />
         </button>
       </header>
@@ -360,23 +470,13 @@ function Chat({
               <span>{entry.cwd}</span>
             </div>
           )}
-          {items.length > limit && (
-            <button
-              onClick={() => {
-                const el = scroll.current!;
-                const height = el.scrollHeight;
-                sticky.current = false;
-                expand((n) => n + 80);
-                requestAnimationFrame(() => {
-                  el.scrollTop += el.scrollHeight - height;
-                });
-              }}
-            >
-              加载更早的消息
+          {older && (
+            <button disabled={paging} onClick={() => loadOlder.current?.()}>
+              {paging ? '正在读取…' : '加载更早的消息'}
             </button>
           )}
           <div className="acp-chat transcript">
-            <Transcript items={items.slice(-limit)} pending={state.questions} />
+            <Transcript items={items} pending={state.questions} />
             {state.questions.map((q) => (
               <Ask
                 key={q.id}
@@ -403,11 +503,14 @@ function Chat({
           </button>
         )}
         {status && <small>{status}</small>}
-        {(error || state.error) && <div role="alert">{error || state.error}</div>}
+        {state.released && <small>会话已释放给原生客户端</small>}
+        {nativeSession && <small>在设备上打开 <code>{entry.agent.includes('codex')
+          ? 'codex resume ' + nativeSession : nativeSession}</code></small>}
+        {(error || (state.error && !state.released)) && <div role="alert">{error || state.error}</div>}
         <Composer
           entry={entry}
           state={state}
-          status={status}
+          status={releasing ? '正在释放会话…' : status}
           drawer={drawer}
           bottom={bottom}
           onChange={onChange}
@@ -959,7 +1062,7 @@ function App() {
           initialAgent={sync.agent}
           close={() => setSync(undefined)}
           open={async (id) => {
-            const opened = await api<Entry>('open', { id });
+            const { entry: opened } = await api<ConversationHistory>('history?' + new URLSearchParams({ selected: id }));
             setExtra(opened);
             location.hash = opened.id;
           }}

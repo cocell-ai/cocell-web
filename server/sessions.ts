@@ -1,9 +1,9 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readFileSync, writeFileSync, constants } from 'node:fs';
-import type { Entry } from '../shared.ts';
+import type { Entry, RecentSort } from '../shared.ts';
 import { chatDevice } from './chat-address.ts';
 
-export type NativeEntry = Entry & { sid: string; released?: boolean };
+export type NativeEntry = Entry & { sid: string; released?: boolean; queuedAt?: number };
 const references = new Map<string, NativeEntry>();
 const opened = new Set<string>();
 
@@ -52,6 +52,7 @@ export function remember(input: Omit<NativeEntry, 'id'>) {
   const id = value + '.' + mac(value).toString('base64url');
   let row = references.get(id);
   if (row) {
+    row.created ??= input.created;
     if (input.updated >= row.updated) {
       row.updated = input.updated;
       row.title = input.title || row.title;
@@ -81,15 +82,21 @@ export function entry(id: string) {
 }
 export function markOpened(row: NativeEntry) { if (references.has(row.id)) opened.add(row.id); }
 
-export function visible({ id, target, cwd, agent, title, updated }: NativeEntry): Entry {
-  return { id, target, cwd, agent, title, updated };
+export function visible({ id, target, cwd, agent, title, created, updated }: NativeEntry): Entry {
+  return { id, target, cwd, agent, title, created, updated };
 }
 
-export function recent(limit: number, device?: string) {
+export function recent(limit: number, device: string, sort: RecentSort) {
   const size = Math.min(Math.max(1, Math.trunc(limit)), 4096);
-  const rows = [...opened].map((id) => references.get(id)!).filter((row) => !device ||
-    row.target.split('/')[0] === device).sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
+  const time = (row: NativeEntry) => sort === 'created' ? row.created ?? row.updated : row.updated;
+  const rows = [...opened].map((id) => references.get(id)!).filter((row) =>
+    row.target.startsWith(device + '/')).sort((a, b) => time(b) - time(a) || a.id.localeCompare(b.id));
   return { rows: rows.slice(0, size), more: rows.length > size };
+}
+
+export function queuedActivity(device: string) {
+  return [...references.values()].flatMap(({ id, target, queuedAt }) =>
+    queuedAt && target.startsWith(device + '/') ? [{ id, updated: queuedAt }] : []);
 }
 
 export function change(row: NativeEntry, title: string, touch: boolean) {

@@ -4,8 +4,8 @@ import { basename, dirname, join } from 'node:path';
 import { chatSocket, listenChatSocket } from './chat-socket.ts';
 import { input, json } from './chat-http.ts';
 import { discoveryError, refreshProjects } from './device-catalog.ts';
-import { chatSocketLockName, entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
-import { active, closeWorkers, conversation, create, draft, draftSkills, history, projectFor,
+import { chatSocketLockName, entry, initializeAddresses, markOpened, queuedActivity, recent, visible, type NativeEntry } from './sessions.ts';
+import { active, activeEntries, closeWorkers, conversation, create, draft, draftSkills, history, projectFor,
   reconcileWorkers, send, subscribe, warmWorkers } from './room.ts';
 import { closeHistoryReader } from './codex-history.ts';
 import { Problem } from './problem.ts';
@@ -41,12 +41,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!/^[\w.-]{1,64}$/.test(device)) throw new Problem('无效的设备');
     const selected = url.searchParams.get('selected');
     const chosen = selected ? active(selected)?.entry ?? entry(selected) : undefined;
-    const { rows, more } = recent(Number(url.searchParams.get('limit')) || 100, device);
-    if (chosen?.target.startsWith(device + '/') && !rows.some((row) => row.id === chosen.id)) rows.push(chosen);
-    return json(res, { more, sessions: rows.map((row) => {
-      const room = active(row.id);
-      return { ...visible(row), busy: !!room?.busy, waiting: !!room?.pending.size };
-    }) });
+    const sort = url.searchParams.get('sort') === 'created' ? 'created' : 'updated';
+    const live = url.searchParams.get('live') === '1';
+    const { rows, more } = live ? { rows: activeEntries(device), more: false }
+      : recent(Number(url.searchParams.get('limit')) || 100, device, sort);
+    const selectedEntry = chosen?.target.startsWith(device + '/') ? visible(chosen) : undefined;
+    return json(res, {
+      more,
+      selected: selectedEntry,
+      queuedActivity: live ? queuedActivity(device) : undefined,
+      sessions: rows.map((row) => {
+        const room = active(row.id);
+        return { ...visible(row), busy: !!room?.busy, waiting: !!room?.pending.size };
+      }),
+    });
   }
   if (req.method === 'GET' && (path === '/events' || path === '/history')) {
     const id = url.searchParams.get(path === '/history' ? 'selected' : 'id') || '';
@@ -73,11 +81,12 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   const e = typeof b.id === 'string' && (active(b.id)?.entry ?? entry(b.id));
   if (!e) throw new Problem('找不到对话，请从原生对话列表重新打开', 404);
-  if (path === '/open') return json(res, (await conversation(e)).entry);
-  if (path === '/send') {
-    await send(e, b);
-    return json(res, {});
+  if (path === '/open') {
+    const history = await conversation(e);
+    markOpened(e);
+    return json(res, history.entry);
   }
+  if (path === '/send') return json(res, visible(await send(e, b)));
   const room = active(e.id);
   if (!room) {
     if (path === '/skills' || (path === '/options' && !b.configId)) return json(res, []);
@@ -95,7 +104,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       break;
     case '/steer':
       await room.steer(b.turn, typeof b.text === 'string' ? b.text.trim() : b.text);
-      break;
+      return json(res, visible(room.entry));
     case '/cancel':
       await room.cancel();
       break;

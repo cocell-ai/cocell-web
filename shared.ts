@@ -17,6 +17,7 @@ export type Entry = {
   cwd: string;
   agent: string;
   title: string;
+  created?: number;
   updated: number;
 };
 export type HistoryPage = {
@@ -25,6 +26,8 @@ export type HistoryPage = {
 };
 export type ConversationHistory = { entry: Entry; items: Message[]; next?: string; liveId?: string };
 export type Recent = Entry & { busy?: boolean; waiting?: boolean };
+export type RecentSort = 'created' | 'updated';
+export type RecentPage = { sessions: Recent[]; more: boolean; selected?: Entry };
 export type Skill = { name: string; description: string };
 export type TextAttachment = { name: string; text: string };
 export type State = {

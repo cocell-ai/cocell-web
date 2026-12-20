@@ -46,6 +46,7 @@ type Home = RecentPage & {
   features: { devices: boolean; login: boolean };
 };
 const name = (t: string) => t.split('/')[1];
+const followDistance = 90;
 function date(ts: number) {
   if (!ts) return '';
   const d = new Date(ts);
@@ -427,7 +428,14 @@ function Chat({
     const resized = () => {
       const { clientHeight, scrollHeight } = element;
       scrollSize.current = { viewport: clientHeight, content: scrollHeight };
-      if (sticky.current) element.scrollTop = scrollHeight;
+      const distance = scrollHeight - clientHeight - element.scrollTop;
+      if (sticky.current || distance < followDistance) {
+        element.scrollTop = scrollHeight;
+        sticky.current = true;
+        setAway(false);
+      } else {
+        setAway(true);
+      }
     };
     const observer = new ResizeObserver(resized);
     observer.observe(element);
@@ -473,13 +481,19 @@ function Chat({
           const { viewport, content } = scrollSize.current;
           // A resize can dispatch scroll before the observer has restored the bottom position.
           if (sticky.current && (viewport !== el.clientHeight || content !== el.scrollHeight)) return;
-          sticky.current = el.scrollHeight - el.clientHeight - el.scrollTop < 90;
+          sticky.current = el.scrollHeight - el.clientHeight - el.scrollTop < followDistance;
           setAway(!sticky.current);
         }}
       >
         <article
           ref={transcript}
-          onClick={follow}
+          onClick={(e) => {
+            const summary = (e.target as Element).closest('.acp-turn-activity summary');
+            if (summary?.parentElement instanceof HTMLDetailsElement && !summary.parentElement.open) {
+              sticky.current = false;
+            }
+            follow(e);
+          }}
           onAuxClick={(e) => {
             if (e.button === 1) follow(e);
           }}
@@ -497,7 +511,7 @@ function Chat({
             </button>
           )}
           <div className="acp-chat transcript">
-            <Transcript items={items} pending={state.questions} />
+            <Transcript items={items} pending={state.questions} groupActivity />
             {state.questions.map((q) => (
               <Ask
                 key={q.id}

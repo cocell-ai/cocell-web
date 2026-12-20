@@ -1327,6 +1327,20 @@ input {
 .chat .transcript > * + * {
   margin-top: 14px;
 }
+.chat .transcript > .acp-turn-activity + .acp-mark {
+  margin-top: 4px;
+}
+.shell[data-composer-keyboard] .chat > .scroll {
+  display: flex;
+  flex-direction: column;
+}
+.shell[data-composer-keyboard] .chat > .scroll > article {
+  flex: none;
+  margin-top: auto;
+}
+.shell[data-composer-keyboard] .chat > footer {
+  padding-block: 4px;
+}
 .agent-home {
   height: var(--mobile-viewport-height, 100dvh);
   overflow: auto;

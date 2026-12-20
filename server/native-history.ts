@@ -42,7 +42,10 @@ function codexMessage(item: ThreadItem): Message[] {
       return message('user', (item.content as { type: string; text?: string; name?: string }[])
         .map((part) => part.type === 'text' ? part.text : part.name || (part.type.toLowerCase().includes('image') ? '[图片]' : '[附件]')).join('\n'));
     case 'agentMessage': return message('agent', item.text);
-    case 'plan': return message('agent', item.text);
+    case 'plan': {
+      const text = trimmed(item.text, 120000);
+      return text ? [{ kind: 'plan', planId: id, entries: [], text }] : [];
+    }
     case 'reasoning': return message('thought', [item.summary, item.content].flat(2).filter(Boolean).join('\n'));
     case 'commandExecution': return [tool(id, String(item.command || '命令'), undefined, item.aggregatedOutput, item.status === 'failed' || (typeof item.exitCode === 'number' && item.exitCode !== 0))];
     case 'fileChange': return [tool(id, '文件修改', undefined, item.changes, item.status === 'failed')];

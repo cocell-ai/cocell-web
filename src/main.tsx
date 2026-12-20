@@ -767,17 +767,12 @@ function App() {
   }
   const changeStatus = (p: Project, archive = false) =>
     run('status', async () => {
-      if (
-        archive &&
-        !confirm('确认立即归档 ' + p.target + '？项目目录和内容会保留。')
-      )
-        return;
       await projectAction(
         p.target,
         archive ? 'archive' : p.status === 'active' ? 'complete' : 'restore',
       );
       if (device !== activeDevice.current) return;
-      if (p.status !== 'active') setProjectTab(archive ? 'archived' : 'active');
+      if (archive || p.status !== 'active') setProjectTab(archive ? 'archived' : 'active');
       await load();
     });
   const refresh = () =>
@@ -984,7 +979,7 @@ function App() {
                     </small>
                   </div>
                 </button>
-                {p.status === 'completed' && p.connected && (
+                {(p.status === 'active' || p.status === 'completed') && p.managed != null && p.connected && (
                   <button
                     className="project-action"
                     aria-label={'立即归档 ' + name(p.target)}

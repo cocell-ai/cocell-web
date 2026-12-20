@@ -361,9 +361,7 @@
 
 /* Keep the compact CoCell form styling local to the Web transcript. */
 .chat .transcript .acp-question {
-  line-height: normal;
-  font-size: 12px;
-  margin: 16px 0;
+  font-size: inherit;
 }
 .chat .acp-question .acp-prompt,
 .chat .acp-question legend {
@@ -396,33 +394,27 @@
   font-weight: 400;
 }
 .chat .acp-question fieldset :is(textarea, select, input:not([type='radio'], [type='checkbox'])) {
-  line-height: normal;
-  font-size: 11px;
+  line-height: 1.5;
+  font-size: inherit;
 }
 .chat .acp-question button {
-  font-size: 11px;
-  font-weight: 400;
-  line-height: normal;
-  min-height: 0;
+  font-size: inherit;
+  min-height: 36px;
   max-width: 100%;
   padding: 8px 14px;
-  border-radius: 6px;
-  margin: 0 8px 0 0;
-}
-.chat section.acp-question button {
-  margin-top: 8px;
+  border-radius: 9px;
+  margin: 4px 8px 0 0;
 }
 .chat .acp-question button[type='submit'] {
-  background: #4c5b3b;
+  background: var(--accent);
   border-color: transparent;
 }
-.chat .acp-question button[type='submit']:not(:disabled):hover {
-  background: #64764d;
-  filter: none;
-}
 
-@media (pointer: coarse) {
-  .chat .acp-question fieldset :is(textarea, select, input:not([type='radio'], [type='checkbox'])):focus {
+@media (max-width: 760px), (pointer: coarse) {
+  .chat .acp-question fieldset :is(textarea, select, input:not([type='radio'], [type='checkbox'])) {
     font-size: 16px;
+  }
+  .chat .acp-question button {
+    min-height: 44px;
   }
 }

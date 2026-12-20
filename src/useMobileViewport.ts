@@ -1,9 +1,9 @@
-import { useEffect, useRef } from 'react';
-const mobileQuery = '(max-width: 760px)';
+import { useLayoutEffect, useRef } from 'react';
+const mobileQuery = '(max-width: 760px), (pointer: coarse)';
 // Safari keeps the layout viewport tall when the software keyboard is open.
 export function useMobileViewport(ready: boolean) {
   const shell = useRef<HTMLElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewport = window.visualViewport;
     if (!viewport) return;
     const mobile = window.matchMedia(mobileQuery);

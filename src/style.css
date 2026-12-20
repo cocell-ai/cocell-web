@@ -190,7 +190,8 @@ strong {
   height: 46px;
 }
 .shell {
-  height: 100dvh;
+  --visible-height: var(--mobile-viewport-height, 100dvh);
+  height: var(--visible-height);
   display: flex;
 }
 aside,
@@ -719,13 +720,9 @@ footer {
 .compose .toolbar .icon {
   width: 36px;
   height: 36px;
-  border-radius: 6px;
+  border-radius: 9px;
 }
 .compose .toolbar :is(.primary, .stop) {
-  width: 33px;
-  height: 33px;
-  padding: 1px 6px;
-  border-radius: 9px;
   font-weight: 400;
 }
 .compose .toolbar .primary:disabled {
@@ -1139,16 +1136,21 @@ input {
 .tool .tool {
   margin-top: 6px;
 }
-.chat header {
+.chat > header,
+.start > header {
   gap: 4px;
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) {
   .shell {
-    --visible-height: var(--mobile-viewport-height, 100dvh);
     position: fixed;
     inset: var(--mobile-viewport-top, 0px) 0 auto;
-    height: var(--visible-height);
   }
+  .compose textarea {
+    max-height: min(180px, calc(var(--visible-height, 100dvh) * 0.25));
+    font-size: 16px;
+  }
+}
+@media (max-width: 760px) {
   .mobile,
   .collapsed:not(.detail) aside {
     display: flex;
@@ -1254,7 +1256,6 @@ input {
   }
   .compose .toolbar .icon {
     width: 44px;
-    height: 44px;
   }
   .settings {
     margin: auto auto max(8px, env(safe-area-inset-bottom));
@@ -1452,7 +1453,7 @@ input {
 .chat .transcript .acp-mark + * {
   margin-top: 0;
 }
-@media (max-width: 700px) {
+@media (max-width: 760px) {
   .chat .transcript {
     font-size: 14px;
   }
@@ -1474,13 +1475,6 @@ input {
 .compose .toolbar .image-menu {
   position: relative;
   flex: none;
-}
-.compose .image-menu > .icon {
-  background: #f2f3ec;
-  color: #48543d;
-}
-.compose .image-menu > .icon:not(:disabled):hover {
-  background: #e9ecde;
 }
 .compose .image-menu > .icon svg {
   width: 20px;

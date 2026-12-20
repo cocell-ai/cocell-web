@@ -666,7 +666,7 @@ function App() {
     run('status', async () => {
       if (
         archive &&
-        !confirm('确认立即归档 ' + p.target + '？' + (p.managed ? '将备份并释放托管存储。' : ''))
+        !confirm('确认立即归档 ' + p.target + '？项目目录和内容会保留。')
       )
         return;
       await projectAction(
@@ -876,12 +876,8 @@ function App() {
                           : p.status === 'failed'
                             ? '操作失败 · 请检查设备'
                             : p.status === 'completed'
-                              ? p.managed
-                                ? '已完成 · 满 24 小时备份并释放'
-                                : '已完成 · 满 24 小时归档'
-                              : p.managed
-                                ? '已归档 · 已释放'
-                                : '已归档'}
+                              ? '已完成 · 满 24 小时归档'
+                              : '已归档'}
                     </small>
                   </div>
                 </button>

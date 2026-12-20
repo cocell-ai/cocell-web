@@ -1,6 +1,6 @@
 import { Service, openService } from './service';
 import { createPortal } from 'react-dom';
-import { localService, type Project } from '../shared';
+import { filePreviewType, localService, type Project } from '../shared';
 import { Code } from './controls';
 import { useEffect, useRef, useState, useImperativeHandle, type Ref } from 'react';
 import {
@@ -28,28 +28,36 @@ type Result = {
   type?: string;
   error?: string;
 };
-const types = new Map(
-  Object.entries({
-    png: 'image/png',
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    gif: 'image/gif',
-    webp: 'image/webp',
-    avif: 'image/avif',
-    pdf: 'application/pdf',
-    mp4: 'video/mp4',
-    webm: 'video/webm',
-    mp3: 'audio/mpeg',
-    wav: 'audio/wav',
-    ogg: 'audio/ogg',
-    m4a: 'audio/mp4',
-    flac: 'audio/flac',
-    mov: 'video/quicktime',
-    m4v: 'video/mp4',
-    bmp: 'image/bmp',
-    ico: 'image/x-icon',
-  }),
-);
+const textLimit = 1 << 20;
+
+async function readTextPrefix(response: Response) {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  const total = response.headers.get('content-range')?.split('/')[1] ?? response.headers.get('content-length');
+  const size = total && /^\d+$/.test(total) ? Number(total) : undefined;
+  let read = 0;
+  let hasMore = false;
+  try {
+    if (reader) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const bytes = value.subarray(0, textLimit - read);
+        chunks.push(decoder.decode(bytes, { stream: true }));
+        read += bytes.length;
+        if (value.length > bytes.length || (read === textLimit && size !== undefined)) {
+          hasMore = value.length > bytes.length || (size ?? 0) > read;
+          break;
+        }
+      }
+    }
+    chunks.push(decoder.decode());
+    return { text: chunks.join(''), size, truncated: hasMore || (size ?? 0) > read };
+  } finally {
+    await reader?.cancel();
+  }
+}
 export function fileLocation(href: string, base = '') {
   const [path, fragment] = href.split('#');
   const name = path.split('?')[0];
@@ -100,15 +108,24 @@ export function Browser({
   const url = '/api/' + (file ? 'file' : 'files') + '?' + new URLSearchParams({ target, path });
   useEffect(() => {
     const controller = new AbortController();
-    let blob = '';
     search('');
     toggle(!!view.line);
     setSaveError(false);
     show({});
     async function load() {
+      const type = file && filePreviewType(path);
+      if (type) {
+        show({ media: url + '&inline=1', type });
+        return;
+      }
       const r = await fetch(url, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
+        headers: file ? { Range: `bytes=0-${textLimit - 1}` } : undefined,
       });
+      if (r.status === 416 && r.headers.get('content-range') === 'bytes */0') {
+        show({ text: '', size: 0 });
+        return;
+      }
       if (!r.ok) throw Error((await r.json()).error);
       if (!file) {
         const entries: Entry[] = await r.json();
@@ -120,27 +137,15 @@ export function Browser({
           });
         return;
       }
-      const data = await r.blob();
-      if (controller.signal.aborted) return;
-      const type = types.get(ext);
-      if (type) {
-        blob = URL.createObjectURL(data.slice(0, data.size, type));
-        show({ media: blob, type, size: data.size });
-        return;
-      }
-      const limit = 1024 * 1024;
-      const text = await data.slice(0, limit).text();
-      if (text.includes('\0')) throw Error('二进制文件，请下载查看');
-      if (!controller.signal.aborted) show({ text, size: data.size, truncated: data.size > limit });
+      const preview = await readTextPrefix(r);
+      if (preview.text.includes('\0')) throw Error('二进制文件，请下载查看');
+      if (!controller.signal.aborted) show(preview);
     }
     load().catch((e) => {
       if (!controller.signal.aborted) show({ error: e.message });
     });
-    return () => {
-      controller.abort();
-      if (blob) URL.revokeObjectURL(blob);
-    };
-  }, [view, url, ext, file]);
+    return () => controller.abort();
+  }, [view, url, path, file]);
   const { entries, error, media, type, text } = result;
   const md = ['md', 'mdx', 'markdown'].includes(ext);
   const html = ['html', 'htm'].includes(ext);
@@ -293,13 +298,13 @@ export function Browser({
                     try {
                       const { file } = fileLocation(src, path);
                       if (
-                        types.get(file.split('.').at(-1)?.toLowerCase() || '')?.startsWith('image/')
+                        filePreviewType(file)?.startsWith('image/')
                       )
                         return (
                           <img
                             loading="lazy"
                             alt={alt || file}
-                            src={'/api/file?' + new URLSearchParams({ target, path: file })}
+                            src={'/api/file?' + new URLSearchParams({ target, path: file, inline: '1' })}
                           />
                         );
                     } catch {

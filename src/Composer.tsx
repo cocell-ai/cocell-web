@@ -80,15 +80,15 @@ export function Composer({
     reading ||
     changing ||
     !!status ||
-    !!(state.busy && (state.queued || hasAttachment));
+    !!(state.busy && (hasAttachment || (state.queued && !state.steerTurn)));
   useLayoutEffect(() => {
     const el = area.current;
     if (!el || CSS.supports('field-sizing', 'content')) return;
     el.style.height = 'auto';
     el.style.height = el.scrollHeight + 'px';
   }, [area, draft]);
-  async function send() {
-    if (cannotSend) return;
+  async function send(afterTurn = false) {
+    if (cannotSend || (afterTurn && state.queued)) return;
     setSending(true);
     setError('');
     try {
@@ -106,8 +106,13 @@ export function Composer({
           if (localStorage.getItem(draftKey) === draft) localStorage.removeItem(draftKey);
         } catch {}
         if (mounted.current && source === location.hash) created?.(result);
-      } else
-        await api(state.busy ? 'queue' : 'send', { id, text, image: image || undefined, file });
+      } else if (state.busy && state.steerTurn && !afterTurn) {
+        await api('steer', { id, text, turn: state.steerTurn });
+      } else if (state.busy) {
+        await api('queue', { id, text });
+      } else {
+        await api('send', { id, text, image: image || undefined, file });
+      }
       clear();
       removeFile();
       picker.select([]);
@@ -190,7 +195,8 @@ export function Composer({
           readOnly={!id && sending}
           value={draft}
           placeholder={
-            state.busy ? '输入下一条消息…' : image ? '说说你想了解什么…' : '描述任务或提出问题…'
+            state.steerTurn ? '输入消息插入当前轮次…' : state.busy ? '输入下一条消息…' :
+              image ? '说说你想了解什么…' : '描述任务或提出问题…'
           }
           aria-label="消息"
           onChange={(e) => picker.change(e.target)}
@@ -227,9 +233,15 @@ export function Composer({
               disabled={cannotSend}
               aria-label="排队发送"
               title="本轮完成后发送"
-              onClick={send}
+              onClick={() => void send(true)}
             >
               <ListPlus />
+            </button>
+          )}
+          {state.steerTurn && text && (
+            <button className="icon primary" aria-label="插入当前轮次" title="插入当前轮次"
+              disabled={cannotSend} onClick={() => void send()}>
+              <ArrowUp />
             </button>
           )}
           {state.busy ? (
@@ -241,7 +253,7 @@ export function Composer({
               <Square size={15} fill="currentColor" />
             </button>
           ) : (
-            <button className="icon primary" aria-label="发送" disabled={cannotSend} onClick={send}>
+            <button className="icon primary" aria-label="发送" disabled={cannotSend} onClick={() => void send()}>
               {!id && sending ? <LoaderCircle className="spin" /> : <ArrowUp />}
             </button>
           )}

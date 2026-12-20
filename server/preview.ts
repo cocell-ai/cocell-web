@@ -3,11 +3,11 @@ import { once } from 'node:events';
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { ApiError, listProjectFiles, openProjectFile, proxyProjectService } from '@cocell/cli/api';
-import { localService } from '../shared.ts';
+import { ApiError, openProjectDirectory, openProjectFile, proxyProjectService } from '@cocell/cli/api';
+import { filePreviewType, localService } from '../shared.ts';
 import { projects } from './catalog.ts';
 import { localMode, socketPath, webToken } from './mode.ts';
-import { Problem } from './room.ts';
+import { Problem } from './problem.ts';
 
 const origin = !localMode && process.env.COCELL_WEB_ORIGIN ? new URL(process.env.COCELL_WEB_ORIGIN) : null;
 if (origin && origin.protocol !== 'https:') throw new Error('Web previews require HTTPS');
@@ -15,31 +15,37 @@ const cookie = localMode ? 'cocell_preview' : '__Host-cocell_preview';
 const key = webToken ?? randomBytes(32);
 let localPort: number | undefined;
 
-function checked(target: string, capability: 'files' | 'ports') {
+function portProject(target: string) {
   const project = projects().find((p) => p.target === target);
   if (!project?.online) throw new Problem('项目已离线，请刷新项目列表');
-  if (!project.capabilities?.[capability])
+  if (!project.capabilities?.ports)
     throw new Problem('此项目未启用所需的预览能力');
   return project;
 }
 
-export async function file(url: URL, res: ServerResponse) {
+export async function file(url: URL, req: IncomingMessage, res: ServerResponse) {
   const target = url.searchParams.get('target') || '';
-  checked(target, 'files');
   const path = url.searchParams.get('path') || '';
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   const { signal } = controller;
   if (url.pathname === '/api/files') {
-    const entries = await listProjectFiles(target, path, signal, socketPath);
-    if (!res.destroyed) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(entries));
+    const response = await openProjectDirectory(target, path, signal, socketPath);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    await pipeline(response, res, { signal });
     return;
   }
-  const response = await openProjectFile(target, path, signal, socketPath);
+  const response = await openProjectFile(target, path, signal, socketPath, req.headers);
   const headers = Object.fromEntries(
-    ['content-type', 'content-disposition', 'content-length', 'content-range', 'accept-ranges']
+    ['content-type', 'content-disposition', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']
       .filter((name) => response.headers[name] !== undefined).map((name) => [name, response.headers[name]]),
   );
+  const type = url.searchParams.get('inline') === '1' && filePreviewType(path);
+  if (type && (response.statusCode === 200 || response.statusCode === 206)) {
+    headers['content-type'] = type;
+    headers['content-disposition'] = 'inline';
+    if (type === 'application/pdf') headers['content-security-policy'] = "frame-ancestors 'self'";
+  }
   res.writeHead(response.statusCode ?? 200, headers);
   await pipeline(response, res, { signal });
 }
@@ -66,7 +72,7 @@ export function launch(target: string, port: number, mainOrigin: string) {
   if (!suffix) throw new Problem('尚未配置独立预览域名');
   if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 40000 || port === 44772)
     throw new Problem('服务端口无效');
-  const { cwd } = checked(target, 'ports');
+  const { cwd } = portProject(target);
   const host = 'pv-' + randomBytes(12).toString('hex') + '.' + suffix;
   return {
     action: (localMode ? 'http://' : 'https://') + host + '/.cocell-start',
@@ -134,7 +140,7 @@ export async function preview(req: IncomingMessage, res: ServerResponse | Duplex
     if (!grant || grant.host !== host || grant.until < Date.now()) return deny(403);
     if ((start || head || req.headers.origin) && req.headers.origin !== (start ? grant.source : previewOrigin))
       return deny(403);
-    if (checked(grant.target, 'ports').cwd !== grant.cwd) return deny(403);
+    if (portProject(grant.target).cwd !== grant.cwd) return deny(403);
     if (start) {
       res.writeHead(localMode ? 200 : 303, {
         ...(localMode ? { Refresh: '0;url=' + destination, 'Content-Type': 'text/html; charset=utf-8' } : { Location: destination }),

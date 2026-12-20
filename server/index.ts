@@ -4,69 +4,36 @@ import { Socket } from 'node:net';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { projects, refresh, discoveryError } from './catalog.ts';
 import { webLogins } from './storage.ts';
-import { recent, entry, visible } from './sessions.ts';
 import { core, localMode, webToken } from './mode.ts';
-import {
-  type Room,
-  active,
-  create,
-  draft,
-  draftSkills,
-  open,
-  history,
-  Problem,
-  reconcileWorkers,
-} from './room.ts';
-import type { EventData } from '../shared.ts';
+import { chatDevice } from './chat-address.ts';
+import { chatJSON, chatRequest } from './chat-client.ts';
+import { input, json } from './chat-http.ts';
+import { Problem } from './problem.ts';
+import type { Recent } from '../shared.ts';
 
 const hash = (s: string) => createHash('sha256').update(s).digest();
 const logins = webToken ? await webLogins(hash('cocell-web/key/' + webToken).toString('hex')) : undefined;
 const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
 // Refresh the browser cookie on page visits. Server-side logins have no time limit.
 const cookieLifetime = 400 * 24 * 60 * 60;
-const json = (res: ServerResponse, data: unknown, status = 200) => {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(data));
-};
-async function input(req: IncomingMessage, limit = 128 * 1024) {
-  const parts: Buffer[] = [];
-  let size = 0;
-  for await (const b of req) {
-    if ((size += b.length) > limit) throw new Problem('请求过大');
-    parts.push(b);
+async function events(res: ServerResponse, device: string, id: string, signal: AbortSignal, login?: string) {
+  const stream = await chatRequest(device, '/events?' + new URLSearchParams({ id }), undefined, signal, 10000);
+  if (stream.statusCode !== 200) {
+    stream.resume();
+    return json(res, {}, 404);
   }
-  try {
-    return JSON.parse(Buffer.concat(parts).toString());
-  } catch {
-    throw new Problem('请求格式错误');
-  }
-}
-function events(res: ServerResponse, r: Room, login?: string) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
-  const push = (data: EventData) => {
-    if (res.writableLength > 4 * 1024 * 1024) {
-      res.destroy();
-      return;
-    }
-    res.write('data: ' + JSON.stringify(data) + '\n\n');
-    if (r.closed) res.end();
-  };
-  const heartbeat = setInterval(async () => {
+  const checkLogin = logins && setInterval(async () => {
     if (logins && (!login || !(await logins.has(login).catch(() => false)))) return res.end();
-    if (res.destroyed) return;
-    res.write('event: ping\ndata: 1\n\n');
   }, 15000);
-  r.listeners.add(push);
-  res.once('close', () => {
-    r.listeners.delete(push);
-    clearInterval(heartbeat);
-  });
-  push({ ...r.snapshot(), reset: true });
-}
-function lookup(id: string) {
-  return active(id)?.entry ?? entry(id);
+  try {
+    await pipeline(stream, res, { signal });
+  } finally {
+    clearInterval(checkLogin);
+  }
 }
 
 function localOrigin(req: IncomingMessage) {
@@ -83,6 +50,18 @@ function allowedTarget(target: unknown) {
   return !localMode || (typeof target === 'string' && /^local\/[\w.-]{1,64}$/.test(target));
 }
 
+function targetDevice(target: unknown) {
+  if (typeof target === 'string' && allowedTarget(target) &&
+      /^[\w.-]{1,64}\/[\w.-]{1,64}$/.test(target)) return target.split('/')[0];
+}
+
+function allowedDevice(device: string | undefined): device is string {
+  return !!device && (localMode ? device === 'local' : device !== 'local');
+}
+
+const chatActions = new Set(['new', 'draft', 'skills', 'history/list', 'open', 'options', 'queue', 'send',
+  'steer', 'cancel', 'answer', 'release']);
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (isPreview(req)) return preview(req, res);
   const source = localMode ? localOrigin(req) : undefined;
@@ -90,6 +69,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, { error: '不允许此来源' }, 403);
   const url = new URL(req.url || '/', 'http://localhost');
   const path = url.pathname;
+  const caller = new AbortController();
+  res.once('close', () => caller.abort());
   res.setHeader('Cache-Control', 'no-store');
   if (url.searchParams.has('pair')) res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -168,38 +149,34 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === 'GET' && (path === '/api/files' || path === '/api/file')) {
     if (!allowedTarget(url.searchParams.get('target'))) return json(res, {}, 403);
-    return file(url, res);
+    return file(url, req, res);
   }
   if (req.method === 'GET' && path === '/api/devices') return json(res, await core('devices'));
   if (req.method === 'GET' && path === '/api/home') {
     if (logins && session) setCookie(session);
-    const selectedId = url.searchParams.get('selected');
-    const selected = selectedId ? lookup(selectedId) : undefined;
-    const scoped = url.searchParams.get('view') === 'agent';
-    const device = localMode ? 'local' : scoped
-      ? url.searchParams.get('device') || selected?.target.split('/')[0]
-      : undefined;
-    const { rows, more } =
-      scoped && !device
-        ? { rows: [], more: false }
-        : recent(Number(url.searchParams.get('limit')) || 100, device || undefined);
-    if (
-      selected &&
-      (!scoped || device === selected.target.split('/')[0]) &&
-      !rows.some((e) => e.id === selected.id)
-    )
-      rows.push(selected);
-    const sessions = rows.map((e) => {
-      const r = active(e.id);
-      return { ...visible(e), busy: !!r?.busy, waiting: !!r?.pending.size };
-    });
+    const selected = url.searchParams.get('selected') || '';
+    const device = localMode ? 'local' : url.searchParams.get('device') || chatDevice(selected);
+    const scope = allowedDevice(device) && /^[\w.-]{1,64}$/.test(device);
+    const { sessions, more } = scope ? await chatJSON<{ sessions: Recent[]; more: boolean }>(device,
+      '/recent?' + new URLSearchParams({ device, selected, limit: url.searchParams.get('limit') || '' }),
+      undefined, caller.signal, 2500).catch(() => ({ sessions: [], more: false })) : { sessions: [], more: false };
     return json(res, { projects: projects(), sessions, more, discoveryError,
       features: { devices: !localMode, login: !localMode } });
   }
   if (req.method === 'GET' && path === '/api/events') {
-    const r = active(url.searchParams.get('id') || '');
-    if (!r) return json(res, {}, 404);
-    return events(res, r, session ? digest(session) : undefined);
+    const id = url.searchParams.get('id') || '';
+    const device = chatDevice(id);
+    if (!allowedDevice(device)) return json(res, {}, 404);
+    return events(res, device, id, caller.signal, session ? digest(session) : undefined);
+  }
+  if (req.method === 'GET' && path === '/api/history') {
+    const id = url.searchParams.get('selected') || '';
+    const device = chatDevice(id);
+    if (!allowedDevice(device)) return json(res, { error: '找不到对话' }, 404);
+    const query = new URLSearchParams({ selected: id });
+    const cursor = url.searchParams.get('cursor');
+    if (cursor) query.set('cursor', cursor);
+    return json(res, await chatJSON(device, '/history?' + query, undefined, caller.signal));
   }
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/api/send' || path === '/api/new' ? 2 << 20 : undefined);
@@ -250,50 +227,17 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (path === '/api/refresh') {
     await refresh();
-    reconcileWorkers();
     return json(res, {
       status: b?.target ? projects().find((p) => p.target === b.target)?.status : undefined,
     });
   }
-  if (path === '/api/new') return json(res, visible(await create(b.target, b.agent, b)));
-  if (path === '/api/draft') return json(res, await draft(b.target, b.agent));
-  if (path === '/api/skills' && !b.id) return json(res, draftSkills(b.target, b.agent));
-  if (path === '/api/history/list') {
-    if (b?.cursor !== undefined && typeof b.cursor !== 'string')
-      throw new Problem('无效的分页参数');
-    return json(res, await history(b?.target, b?.agent, b?.cursor));
-  }
-  if (path === '/api/history') return json(res, {}, 404);
-  const e = typeof b?.id === 'string' && lookup(b.id);
-  if (!e) throw new Problem('找不到对话');
-  if (path === '/api/open') return json(res, visible((await open(e)).entry));
-  const r = active(e.id);
-  if (!r) throw new Problem('连接已断开，请重新打开对话');
-  switch (path) {
-    case '/api/skills':
-      return json(res, r.skills);
-    case '/api/options':
-      if (b.configId) await r.configure(b.configId, b.value);
-      return json(res, r.options);
-    case '/api/queue':
-      if (b.text !== undefined && (typeof b.text !== 'string' || !b.text.trim()))
-        throw new Problem('请填写消息');
-      r.queue(b.text?.trim());
-      break;
-    case '/api/send':
-      r.send(typeof b.text === 'string' ? b.text.trim() : b.text, b.image, b.file);
-      break;
-    case '/api/cancel':
-      await r.cancel();
-      break;
-    case '/api/answer':
-      if (!b.answer || typeof b.answer !== 'object' || !r.answer(b.question, b.answer))
-        throw new Problem('问题已失效');
-      break;
-    default:
-      return json(res, {}, 404);
-  }
-  json(res, {});
+  const action = path.startsWith('/api/') ? path.slice(5) : '';
+  if (!chatActions.has(action)) return json(res, {}, 404);
+  const addressed = !['new', 'draft', 'history/list'].includes(action) && !(action === 'skills' && !b.id);
+  const device = addressed ? chatDevice(b.id) : targetDevice(b.target);
+  if (!allowedDevice(device))
+    throw new Problem(addressed ? '找不到对话，请从原生对话列表重新打开' : '无效的项目');
+  return json(res, await chatJSON(device, '/' + action, b, caller.signal));
 }
 const server = createServer((req, res) => {
   void handle(req, res).catch((err) => {
@@ -320,7 +264,7 @@ const server = createServer((req, res) => {
     json(
       res,
       { error: err instanceof Problem ? err.message : '请求失败，请稍后重试' },
-      err instanceof Problem ? 400 : 500,
+      err instanceof Problem ? err.status : 500,
     );
   });
 });
@@ -332,6 +276,6 @@ server.on('upgrade', (req, socket, head) => {
   else socket.destroy();
 });
 await startLocalPreview();
-void refresh().then(reconcileWorkers);
-setInterval(() => void refresh().then(reconcileWorkers), 15000).unref();
+void refresh();
+setInterval(() => void refresh(), 15000).unref();
 server.listen(Number(process.env.PORT || 7320), localMode ? '127.0.0.1' : process.env.COCELL_WEB_BIND || '127.0.0.1');

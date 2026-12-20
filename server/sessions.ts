@@ -1,17 +1,52 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { closeSync, fstatSync, openSync, readFileSync, writeFileSync, constants } from 'node:fs';
 import type { Entry } from '../shared.ts';
+import { chatDevice } from './chat-address.ts';
 
-export type NativeEntry = Entry & { sid: string };
+export type NativeEntry = Entry & { sid: string; released?: boolean };
 const references = new Map<string, NativeEntry>();
-const nativeKeys = new Map<string, string>();
 const opened = new Set<string>();
-const nativeKey = ({ target, cwd, agent, sid }: Omit<NativeEntry, 'id' | 'title' | 'updated'>) =>
-  JSON.stringify([target, cwd, agent, sid]);
+
+let key: Buffer;
+export function initializeAddresses(file: string) {
+  try {
+    writeFileSync(file, randomBytes(32), { flag: 'wx', mode: 0o600, flush: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || stat.size !== 32)
+      throw Error('Use a private chat address key');
+    key = readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function mac(value: string) {
+  return createHmac('sha256', key).update(value).digest();
+}
+
+export function historyCursor(id: string, cursor: string, liveId?: string) {
+  const value = Buffer.from(JSON.stringify([cursor, liveId])).toString('base64url');
+  return value + '.' + mac('history\0' + id + '\0' + value).toString('base64url');
+}
+
+export function readHistoryCursor(id: string, token: string): [string, string | null] | undefined {
+  if (!/^[\w-]+\.[\w-]{43}$/.test(token)) return;
+  const [value, signature] = token.split('.');
+  const expected = mac('history\0' + id + '\0' + value).toString('base64url');
+  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return;
+  return JSON.parse(Buffer.from(value, 'base64url').toString());
+}
 
 export function remember(input: Omit<NativeEntry, 'id'>) {
-  const key = nativeKey(input);
-  const known = nativeKeys.get(key);
-  let row = known ? references.get(known) : undefined;
+  const { target, cwd, agent, sid } = input;
+  const value = target.split('/')[0] + '~' + Buffer.from(JSON.stringify([target, cwd, agent, sid])).toString('base64url');
+  const id = value + '.' + mac(value).toString('base64url');
+  let row = references.get(id);
   if (row) {
     if (input.updated >= row.updated) {
       row.updated = input.updated;
@@ -19,20 +54,27 @@ export function remember(input: Omit<NativeEntry, 'id'>) {
     }
     references.delete(row.id);
   } else {
-    row = { id: randomUUID(), ...input };
-    nativeKeys.set(key, row.id);
+    row = { id, ...input };
   }
   references.set(row.id, row);
   if (references.size > 4096) {
     const oldest = references.values().next().value!;
     references.delete(oldest.id);
-    nativeKeys.delete(nativeKey(oldest));
     opened.delete(oldest.id);
   }
   return row;
 }
 
-export function entry(id: string) { return references.get(id); }
+export function entry(id: string) {
+  if (!chatDevice(id)) return;
+  const known = references.get(id);
+  if (known) return known;
+  const value = id.slice(0, -44);
+  const signature = Buffer.from(id.slice(-43), 'base64url');
+  if (!timingSafeEqual(mac(value), signature) || signature.toString('base64url') !== id.slice(-43)) return;
+  const [target, cwd, agent, sid] = JSON.parse(Buffer.from(value.slice(value.indexOf('~') + 1), 'base64url').toString());
+  return remember({ target, cwd, agent, sid, title: '', updated: 0 });
+}
 export function markOpened(row: NativeEntry) { if (references.has(row.id)) opened.add(row.id); }
 
 export function visible({ id, target, cwd, agent, title, updated }: NativeEntry): Entry {

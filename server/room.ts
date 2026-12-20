@@ -14,12 +14,12 @@ import {
 } from '@agentclientprotocol/sdk/unstable';
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
-import type { EventData, Question, Skill, TextAttachment } from '../shared.ts';
-import { discoveryError, projects } from './catalog.ts';
-import { change, markOpened, remember, type NativeEntry as Entry } from './sessions.ts';
-import { socketPath } from './mode.ts';
+import type { ConversationHistory, EventData, Question, Skill, TextAttachment } from '../shared.ts';
+import { configuredAgents, discoveryError, executionDevice, executionSocket, projectAt } from './device-catalog.ts';
+import { change, historyCursor, markOpened, readHistoryCursor, remember, visible, type NativeEntry as Entry } from './sessions.ts';
+import { Problem } from './problem.ts';
+import { hasNativeHistory, nativeHistory, nativeSessions, type NativeHistory } from './native-history.ts';
 
-export class Problem extends Error {}
 type Answer = {
   option?: string;
   content?: Record<string, ElicitationContentValue>;
@@ -31,16 +31,67 @@ const loading = new Map<string, Promise<Room>>();
 export function active(id: string) {
   return rooms.get(id);
 }
-export function open(e: Entry) {
+const subscribers = new Map<string, Set<Listener>>();
+function inactive(e: Entry, error?: string): EventData {
+  const init = shared.get(e.agent)?.capabilities?.promptCapabilities;
+  return { reset: true, from: 0, items: [], title: e.title, state: {
+    busy: false, questions: [], released: e.released, error,
+    image: init?.image, embeddedContext: init?.embeddedContext,
+  } };
+}
+function publish(id: string, data: EventData) {
+  for (const listener of subscribers.get(id) ?? []) listener(data);
+}
+export function subscribe(e: Entry, listener: Listener) {
   projectFor(e.target, e.agent, e.cwd);
+  let listeners = subscribers.get(e.id);
+  if (!listeners) subscribers.set(e.id, listeners = new Set());
+  listeners.add(listener);
   const room = active(e.id);
-  if (room) return Promise.resolve(room);
-  if (!loading.has(e.id))
-    loading.set(
-      e.id,
-      start(e.target, e.agent, e).finally(() => loading.delete(e.id)),
-    );
-  return loading.get(e.id)!;
+  listener(room ? { ...room.snapshot(), reset: true } : inactive(e));
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) subscribers.delete(e.id);
+  };
+}
+export async function conversation(e: Entry, token?: string): Promise<ConversationHistory> {
+  projectFor(e.target, e.agent, e.cwd);
+  let room = active(e.id);
+  const [cursor, liveId] = (token && readHistoryCursor(e.id, token)) || [];
+  if (token && (!cursor || (liveId ?? undefined) !== room?.liveId))
+    throw new Problem('对话状态或分页已更新，请刷新历史后重试', 409);
+  let page = await historyPage(e, room, cursor);
+  if (room !== active(e.id)) {
+    // A room may take over or release while the native page is in flight.
+    if (cursor) throw new Problem('对话状态已更新，请刷新历史后重试', 409);
+    room = active(e.id);
+    page = await historyPage(e, room);
+    if (room !== active(e.id)) throw new Problem('对话状态已更新，请刷新历史后重试', 409);
+  }
+  const row = remember({ ...e, title: (page.title || e.title).slice(0, 120), updated: page.updated || e.updated });
+  markOpened(row);
+  return { entry: visible(row), items: page.items,
+    next: page.next ? historyCursor(e.id, page.next, room?.liveId) : undefined, liveId: room?.liveId };
+}
+async function historyPage(e: Entry, room?: Room, cursor?: string) {
+  if (!room || cursor) return nativeHistory(e, cursor);
+  if (!hasNativeHistory(e.agent)) return room.anchor;
+  try {
+    const older = room.anchor.next ? await nativeHistory(e, room.anchor.next) : await nativeHistory(e, undefined, 0);
+    return { ...older, items: [...older.items, ...room.anchor.items] };
+  } catch (error) {
+    // A newly created Codex thread can be in memory before its first prompt is persisted.
+    if (room.created && error instanceof Problem && error.status === 404) return room.anchor;
+    throw error;
+  }
+}
+export async function send(e: Entry, input: FirstPrompt) {
+  const text = typeof input.text === 'string' ? input.text.trim() : input.text;
+  validateText(text, input.image, input.file);
+  if (!loading.has(e.id) && !active(e.id))
+    loading.set(e.id, start(e.target, e.agent, e, { ...input, text }).finally(() => loading.delete(e.id)));
+  const room = active(e.id) ?? await loading.get(e.id)!;
+  room.send(text, input.image, input.file);
 }
 
 type FirstPrompt = {
@@ -49,7 +100,7 @@ type FirstPrompt = {
   file?: TextAttachment;
   configOptions?: { configId: string; value: string }[];
 };
-function validatePrompt(room: Room, text: string, image?: string, file?: TextAttachment) {
+function validateText(text: string, image?: string, file?: TextAttachment) {
   if (
     typeof text !== 'string' ||
     text.length > 120000 ||
@@ -57,6 +108,9 @@ function validatePrompt(room: Room, text: string, image?: string, file?: TextAtt
     (image !== undefined && typeof image !== 'string')
   )
     throw new Problem('请填写消息');
+}
+function validatePrompt(room: Room, text: string, image?: string, file?: TextAttachment) {
+  validateText(text, image, file);
   if (
     file !== undefined &&
     (!room.embeddedContext ||
@@ -93,9 +147,8 @@ export async function create(target: string, agent: string, first: FirstPrompt) 
 }
 
 export async function draft(target: string, agent: string) {
-  const project = projects().find((p) => p.target === target);
-  if (!project?.online || !project.agents.includes(agent)) throw new Problem('项目或工具不可用');
-  const worker = acquire(target, agent);
+  const project = projectFor(target, agent);
+  const worker = acquire(agent);
   try {
     const init = await worker.ready;
     const capabilities = init.agentCapabilities;
@@ -112,7 +165,7 @@ export async function draft(target: string, agent: string) {
   }
 }
 export function draftSkills(target: string, agent: string) {
-  const project = projects().find((p) => p.target === target);
+  const project = projectAt(target);
   if (!project?.online || !project.agents.includes(agent)) return [];
   return (
     [...rooms.values()]
@@ -128,66 +181,55 @@ export function draftSkills(target: string, agent: string) {
 }
 
 export async function history(target: string, agent: string, cursor?: string) {
-  const project = projectFor(target, agent);
-  const { cwd } = project;
-  const worker = acquire(target, agent);
-  try {
-    const init = await worker.ready;
-    if (!init.agentCapabilities?.sessionCapabilities?.list)
-      throw new Problem('该工具不支持对话列表');
-    if (!init.agentCapabilities.loadSession) throw new Problem('该工具不支持打开历史对话');
-    const page = await worker.conn.agent.request('session/list', { cwd, cursor }, deadline());
-    const sessions = page.sessions
-      .filter((s) => s.cwd === cwd && typeof s.sessionId === 'string' && s.sessionId.length && s.sessionId.length <= 512)
-      .map((s) => ({
-        target, cwd, agent,
-        sid: s.sessionId,
-        title: (s.title || '').slice(0, 120),
-        updated: Date.parse(s.updatedAt || '') || 0,
-      })).map(remember);
-    return {
-      sessions: sessions.map(({ id, title, updated }) => ({ id, title, updated })),
-      next: page.nextCursor,
-    };
-  } catch (error) {
-    if (error instanceof Problem) throw error;
-    throw new Problem('无法读取原生对话，请检查工具登录状态和项目权限');
-  } finally {
-    worker.inFlight--;
-  }
+  const { cwd } = projectFor(target, agent);
+  const page = await nativeSessions(agent, cwd, cursor);
+  const sessions = page.sessions.filter(({ sid }) => sid && sid.length <= 512)
+    .map(({ sid, title, updated }) => remember({ target, cwd, agent, sid, title: title.slice(0, 120), updated }))
+    .map(({ id, title, updated }) => ({ id, title, updated }));
+  return { sessions, next: page.next };
 }
 
-function projectFor(target: string, agent: string, cwd?: string) {
-  const project = projects().find((p) => p.target === target);
-  if (!project?.online) throw new Problem('项目离线，请刷新后再试');
-  if (!project.agents.includes(agent)) throw new Problem('该设备未配置此 ACP 工具');
-  if (cwd !== undefined && cwd !== project.cwd) throw new Problem('工作目录已改变，无法打开原对话');
+export function projectFor(target: string, agent: string, cwd?: string) {
+  const project = projectAt(target);
+  if (!project?.online) throw new Problem('项目离线，请刷新后再试', 503);
+  if (!project.agents.includes(agent)) throw new Problem('该设备未配置此 ACP 工具', 403);
+  if (cwd !== undefined && cwd !== project.cwd) throw new Problem('工作目录已改变，无法打开原对话', 403);
   return project;
 }
 
 async function start(target: string, agent: string, e?: Entry, first?: FirstPrompt) {
   const project = projectFor(target, agent, e?.cwd);
-  const worker = acquire(target, agent);
+  const worker = acquire(agent);
   const r = new Room(worker);
   try {
     const init = await worker.ready;
     r.embeddedContext = !!init.agentCapabilities?.promptCapabilities?.embeddedContext;
     r.image = !!init.agentCapabilities?.promptCapabilities?.image;
+    r.steeringSupported = (init._meta?.steering as { supported?: boolean } | undefined)?.supported === true;
+    r.closeSupported = !!init.agentCapabilities?.sessionCapabilities?.close;
     const api = worker.conn.agent;
     const cwd = project.cwd;
     if (e) {
+      if (!first) throw new Problem('请填写消息');
+      validatePrompt(r, first.text, first.image, first.file);
+      if (hasNativeHistory(agent)) await nativeHistory(e, undefined, 0);
+      else throw new Problem('该 Agent 的原生只读历史尚未实现', 501);
       await worker.waitForSession(e.sid);
       projectFor(target, agent, cwd);
-      if (!init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持历史回放');
+      const resume = init.agentCapabilities?.sessionCapabilities?.resume;
+      if (!resume && !init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持恢复对话');
       worker.bind(r, e);
-      const response = await api.request(
-        'session/load',
-        { cwd, mcpServers: [], sessionId: e.sid },
-        deadline(),
-      );
+      r.loadingHistory = true;
+      const response = await api.request(resume ? 'session/resume' : 'session/load',
+        { cwd, mcpServers: [], sessionId: e.sid }, deadline());
+      r.loadingHistory = false;
       r.options = response.configOptions ?? [];
+      // Capture the saved boundary while this worker owns the native writer and
+      // before sending. The continuation is exclusive of this one saved item.
+      r.anchor = await nativeHistory(e, undefined, 1);
     } else {
       if (!first) throw new Problem('请填写首条消息');
+      r.created = true;
       validatePrompt(r, first.text, first.image, first.file);
       const configOptions = init.agentCapabilities?.sessionCapabilities?.options
         ? first.configOptions
@@ -208,12 +250,20 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     if (worker.closed || r.closed) throw new Problem('Agent 已断开');
     projectFor(target, agent, cwd);
     rooms.set(r.entry.id, r);
+    r.entry.released = false;
     markOpened(r.entry);
+    publish(r.entry.id, { ...r.snapshot(), reset: true });
     return r;
   } catch (err) {
+    const reason = (err as { data?: { reason?: string } })?.data?.reason;
+    if (reason === 'thread_active_writer') {
+      if (e && worker.sessions.get(e.sid) === r) worker.sessions.delete(e.sid);
+      r.close();
+      throw new Problem('原生客户端正在使用这段对话，请在另一端释放后重试。草稿已保留', 409);
+    }
     r.close();
     if (err instanceof Problem) throw err;
-    throw new Problem('ACP 连接失败，请检查适配器、登录状态和项目权限');
+    throw new Problem('ACP 连接失败，请检查适配器、登录状态和项目权限', 503);
   } finally {
     worker.inFlight--;
   }
@@ -222,9 +272,8 @@ function deadline() {
   return { cancellationSignal: AbortSignal.timeout(30000), stopWaitingOnCancel: true };
 }
 const shared = new Map<string, Worker>();
-function acquire(target: string, agent: string) {
-  const device = target.split('/')[0];
-  const key = device + '/' + agent;
+function acquire(agent: string) {
+  const key = agent;
   let worker = shared.get(key);
   if (worker) shared.delete(key);
   else {
@@ -233,35 +282,45 @@ function acquire(target: string, agent: string) {
       if (!idle) throw new Problem('连接数已达上限，请稍后再试');
       idle.close();
     }
-    worker = new Worker(device, agent, key);
+    worker = new Worker(agent);
   }
   shared.set(key, worker);
   worker.inFlight++;
   return worker;
 }
 
+let initializedAgents = new Set<string>();
+export function warmWorkers() {
+  if (discoveryError) return;
+  const agents = new Set(configuredAgents());
+  for (const agent of agents) {
+    if (!hasNativeHistory(agent) || initializedAgents.has(agent) || shared.has(agent)) continue;
+    try { acquire(agent).inFlight--; }
+    catch { console.warn('ACP initialization unavailable', agent); }
+  }
+  initializedAgents = agents;
+  for (const worker of shared.values()) {
+    if (!agents.has(worker.key) && worker.idle) worker.close();
+  }
+}
 export function reconcileWorkers() {
   if (discoveryError) return;
-  const current = new Map(projects().filter((project) => project.online).map((project) => [project.target, project]));
-  const wanted = new Set<string>();
-  for (const project of current.values()) {
-    const device = project.target.split('/')[0];
-    for (const agent of project.agents) wanted.add(device + '/' + agent);
-  }
   for (const room of rooms.values()) {
     const { target, cwd, agent } = room.entry;
-    const project = current.get(target);
-    if (!project || project.cwd !== cwd || !project.agents.includes(agent))
+    const project = projectAt(target);
+    if (!project?.online || project.cwd !== cwd || !project.agents.includes(agent))
       room.close('项目已变更或离线，请重新打开对话');
   }
-  for (const [key, worker] of shared) {
-    if (!wanted.has(key)) worker.close();
-  }
+}
+
+export function closeWorkers() {
+  for (const worker of shared.values()) worker.close();
 }
 class Worker {
   conn: ClientConnection;
   execution: ReturnType<typeof openDeviceExec>;
   ready: Promise<InitializeResponse>;
+  capabilities?: InitializeResponse['agentCapabilities'];
   sessions = new Map<string, Room>();
   private closingSessions = new Map<string, Promise<unknown>>();
   inFlight = 0;
@@ -272,9 +331,9 @@ class Worker {
   private earlyCommands = new Map<string, SessionUpdate>();
   closed = false;
   key: string;
-  constructor(device: string, agent: string, key: string) {
-    this.key = key;
-    const execution = openDeviceExec(device, agent, [], undefined, socketPath);
+  constructor(agent: string) {
+    this.key = agent;
+    const execution = openDeviceExec(executionDevice, agent, [], undefined, executionSocket);
     this.execution = execution;
     execution.stderr.resume();
     execution.stdin.on('error', () => {});
@@ -336,11 +395,15 @@ class Worker {
         clientInfo: { name: 'co-cell-web', version: '0.1.0' },
       },
       deadline(),
-    );
+    ).then((init) => {
+      this.capabilities = init.agentCapabilities;
+      return init;
+    });
     this.ready.catch(() => this.close('Agent 初始化失败'));
   }
   bind(room: Room, entry: Entry) {
-    if (this.closed || this.sessions.has(entry.sid)) throw new Problem('会话已占用或 Agent 已断开');
+    if (this.closed) throw new Problem('Agent 已断开', 503);
+    if (this.sessions.has(entry.sid)) throw new Problem('会话已通过另一入口打开，请先在原入口释放', 409);
     room.entry = entry;
     this.sessions.set(entry.sid, room);
     const early = this.earlyCommands.get(entry.sid);
@@ -398,11 +461,22 @@ export class Room {
     while (from < old.length && old[from] === this.items[from]) from++;
     this.emit(from);
   }
-  listeners = new Set<Listener>();
+  readonly liveId = randomUUID();
+  anchor: NativeHistory = { title: '', updated: 0, items: [] };
+  created = false;
+  loadingHistory = false;
   pending = new Map<string, { q: Question; resolve: (a: Answer) => void }>();
   busy = false;
   image = false;
   embeddedContext = false;
+  steeringSupported = false;
+  closeSupported = false;
+  private turn?: string;
+  private steering?: Promise<void>;
+  private releasing = false;
+  get canRelease() {
+    return !this.closed && !this.busy && !this.pending.size && !this.changing && !this.queued && !this.releasing;
+  }
   skillsVersion = 0;
   skills: Skill[] = [];
   queued?: string;
@@ -411,7 +485,7 @@ export class Room {
   changing = false;
   async configure(configId: string, value: string) {
     const option = this.options.find((o) => o.id === configId);
-    if (this.busy || this.changing) throw new Problem('请等待当前操作完成');
+    if (this.busy || this.changing || this.releasing) throw new Problem('请等待当前操作完成');
     if (
       option?.type !== 'select' ||
       !option.options.some((o) =>
@@ -434,7 +508,6 @@ export class Room {
     }
   }
   closed = false;
-  error?: string;
   last = Date.now();
   dirty = Infinity;
   flushTimer?: NodeJS.Timeout;
@@ -505,6 +578,7 @@ export class Room {
       this.emit();
       return;
     }
+    if (this.loadingHistory) return;
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       const { rawInput, rawOutput, content, ...rest } = u;
       const limited = (v: unknown) => {
@@ -524,7 +598,7 @@ export class Room {
     this.apply({ type: 'update', update: u });
   }
   queue(text?: string) {
-    if (text && (!this.busy || this.queued)) throw new Problem('队列已变化，请确认后再发送');
+    if (this.releasing || (text && (!this.busy || this.queued))) throw new Problem('队列已变化，请确认后再发送');
     this.queued = text;
     this.emit();
   }
@@ -532,10 +606,10 @@ export class Room {
     const { target, agent, cwd } = this.entry;
     projectFor(target, agent, cwd);
     validatePrompt(this, text, image, file);
-    if (this.changing) throw new Problem('请等待设置完成');
-    if (this.busy) throw new Problem('当前对话正在生成');
-    this.error = undefined;
+    if (this.changing || this.releasing) throw new Problem('请等待当前操作完成');
+    if (this.busy) throw new Problem('当前对话正在生成', 409);
     this.busy = true;
+    this.turn = randomUUID();
     change(this.entry, this.entry.title, true);
     this.apply({ type: 'start' });
     this.update({
@@ -576,7 +650,9 @@ export class Room {
         if (!this.closed)
           this.apply({ type: 'error', message: '生成失败，请检查模型和 Agent 连接' });
       })
-      .finally(() => {
+      .finally(async () => {
+        this.turn = undefined;
+        await this.steering?.catch(() => {});
         this.busy = false;
         const next = this.queued;
         this.queued = undefined;
@@ -596,22 +672,68 @@ export class Room {
         this.emit();
       });
   }
+  async steer(turn: unknown, text: string) {
+    projectFor(this.entry.target, this.entry.agent, this.entry.cwd);
+    validatePrompt(this, text);
+    if (!this.steeringSupported) throw new Problem('当前 Agent 不支持插入消息');
+    if (typeof turn !== 'string' || turn !== this.turn || this.closed || this.steering)
+      throw new Problem('这一轮已结束或正在插入另一条消息，请检查对话后重试', 409);
+    this.steering = this.conn.agent.request<{ outcome: string }>('_session/steering', {
+      sessionId: this.entry.sid,
+      prompt: [{ type: 'text', text }],
+      _meta: { steering: { idleBehavior: 'promptRequired' } },
+    }, deadline()).catch(() => {
+      throw new Problem('无法确认消息是否已插入，请先检查对话');
+    }).then(({ outcome }) => {
+      if (outcome === 'promptRequired') throw new Problem('这轮已无法接收插入消息，草稿已保留');
+      if (outcome !== 'injected') throw new Problem('Agent 未确认消息已插入，请先检查对话');
+      if (!this.closed) this.update({ sessionUpdate: 'user_message_chunk', messageId: randomUUID(),
+        content: { type: 'text', text } });
+    }).finally(() => { this.steering = undefined; });
+    return this.steering;
+  }
+
+  async releaseForNative() {
+    projectFor(this.entry.target, this.entry.agent, this.entry.cwd);
+    if (!this.closeSupported) throw new Problem('当前 Agent 不支持释放会话');
+    if (!this.canRelease)
+      throw new Problem('请等待生成、待确认请求和队列处理完成', 409);
+    this.releasing = true;
+    const sessionId = this.entry.sid;
+    try {
+      await this.conn.agent.request('session/close', { sessionId }, deadline());
+      this.worker.sessions.delete(sessionId);
+      this.entry.released = true;
+      this.close('会话已释放');
+      return { sessionId };
+    } catch {
+      throw new Problem('Agent 未确认释放会话，请检查连接后重试');
+    } finally {
+      this.releasing = false;
+      if (this.closed) this.worker.release(this);
+    }
+  }
+
   cancel() {
+    if (!this.busy || this.releasing) return;
     return this.conn.agent.notify('session/cancel', { sessionId: this.entry.sid });
   }
   snapshot(from = 0): EventData {
     return {
       from,
+      liveId: this.liveId,
       items: this.items.slice(from),
       state: {
         busy: this.busy,
+        steerTurn: this.steeringSupported ? this.turn : undefined,
+        canRelease: this.closeSupported && this.canRelease,
+        released: this.entry?.released || undefined,
         image: this.image,
         embeddedContext: this.embeddedContext,
         skillsVersion: this.skillsVersion,
         queued: this.queued,
         context: this.context,
         questions: [...this.pending.values()].map((v) => v.q),
-        error: this.error,
       },
       title: this.entry?.title || '',
     };
@@ -623,26 +745,19 @@ export class Room {
       this.flushTimer = undefined;
       const data = this.snapshot(Math.min(this.dirty, this.items.length));
       this.dirty = Infinity;
-      for (const l of this.listeners) l(data);
+      if (this.entry && active(this.entry.id) === this) publish(this.entry.id, data);
     }, 45);
   }
   close(reason?: string) {
     if (this.closed) return;
     this.closed = true;
 
-    if (this.entry && rooms.get(this.entry.id) === this) rooms.delete(this.entry.id);
+    const wasActive = this.entry && active(this.entry.id) === this;
+    if (wasActive) rooms.delete(this.entry.id);
     for (const id of this.pending.keys()) this.answer(id, {});
-    if (this.busy && !this.worker.closed) void this.cancel().catch(() => {});
+    if (this.busy && !this.worker.closed) void this.cancel()?.catch(() => {});
     this.busy = false;
-    this.error = reason;
-    this.emit();
-    this.worker.release(this);
+    if (wasActive) publish(this.entry.id, inactive(this.entry, reason));
+    if (!this.releasing) this.worker.release(this);
   }
 }
-setInterval(() => {
-  for (const r of rooms.values()) {
-    const age = Date.now() - r.last;
-    if ((r.busy || r.pending.size) && age > 3600000) r.close('长时间未收到消息，请重新打开对话');
-    else if (!r.busy && !r.pending.size && !r.listeners.size && age > 120000) r.close();
-  }
-}, 30000).unref();

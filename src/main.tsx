@@ -141,6 +141,8 @@ function Chat({
   const [nativeSession, setNativeSession] = useState('');
   const [away, setAway] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
+  const transcript = useRef<HTMLElement>(null);
+  const scrollSize = useRef({ viewport: 0, content: 0 });
   const sticky = useRef(true);
   const { id } = entry;
   const preview = useRef<(location: PreviewLocation) => void>(null);
@@ -417,6 +419,22 @@ function Chat({
       element.scrollTop = previous.top + element.scrollHeight - previous.height;
     } else if (sticky.current) bottom();
   }, [items, state]);
+  useLayoutEffect(() => {
+    const element = scroll.current;
+    const content = transcript.current;
+    if (!element || !content) return;
+    // The keyboard, composer, and inline images can resize the transcript between messages.
+    const resized = () => {
+      const { clientHeight, scrollHeight } = element;
+      scrollSize.current = { viewport: clientHeight, content: scrollHeight };
+      if (sticky.current) element.scrollTop = scrollHeight;
+    };
+    const observer = new ResizeObserver(resized);
+    observer.observe(element);
+    observer.observe(content);
+    resized();
+    return () => observer.disconnect();
+  }, []);
   return (
     <section className="chat" inert={drawer}>
       <header>
@@ -452,11 +470,15 @@ function Chat({
         ref={scroll}
         onScroll={(e) => {
           const el = e.currentTarget;
+          const { viewport, content } = scrollSize.current;
+          // A resize can dispatch scroll before the observer has restored the bottom position.
+          if (sticky.current && (viewport !== el.clientHeight || content !== el.scrollHeight)) return;
           sticky.current = el.scrollHeight - el.clientHeight - el.scrollTop < 90;
           setAway(!sticky.current);
         }}
       >
         <article
+          ref={transcript}
           onClick={follow}
           onAuxClick={(e) => {
             if (e.button === 1) follow(e);

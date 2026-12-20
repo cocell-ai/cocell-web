@@ -29,6 +29,10 @@ function mac(value: string) {
   return createHmac('sha256', key).update(value).digest();
 }
 
+export function chatSocketLockName(path: string) {
+  return '\0cocell-chat-' + mac('socket-startup\0' + path).toString('hex');
+}
+
 export function historyCursor(id: string, cursor: string, liveId?: string) {
   const value = Buffer.from(JSON.stringify([cursor, liveId])).toString('base64url');
   return value + '.' + mac('history\0' + id + '\0' + value).toString('base64url');

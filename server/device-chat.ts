@@ -1,11 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { once } from 'node:events';
-import { chatSocket } from './chat-socket.ts';
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { chatSocket, listenChatSocket } from './chat-socket.ts';
 import { input, json } from './chat-http.ts';
 import { discoveryError, refreshProjects } from './device-catalog.ts';
-import { entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
+import { chatSocketLockName, entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
 import { active, closeWorkers, conversation, create, draft, draftSkills, history, projectFor,
   reconcileWorkers, send, subscribe, warmWorkers } from './room.ts';
 import { closeHistoryReader } from './codex-history.ts';
@@ -122,9 +121,7 @@ const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (r
   });
 });
 process.umask(0o077);
-server.listen(chatSocket);
-await once(server, 'listening');
-chmodSync(chatSocket, 0o600);
+await listenChatSocket(server, chatSocket, chatSocketLockName(join(realpathSync(directory), basename(chatSocket))));
 
 async function refreshWorkers() {
   await refreshProjects();

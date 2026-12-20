@@ -3,12 +3,12 @@ import { codexRead, CodexReadError } from './codex-history.ts';
 import { Problem } from './problem.ts';
 import type { NativeEntry } from './sessions.ts';
 
-export type NativeHistory = { title: string; updated: number; items: Message[]; next?: string };
-type Session = { sid: string; title: string; updated: number };
+export type NativeHistory = { title: string; created?: number; updated: number; items: Message[]; next?: string };
+type Session = { sid: string; title: string; created?: number; updated: number };
 type Source = 'items' | 'turns' | 'legacy';
 type ThreadItem = { id: string; type: string; [key: string]: unknown };
 type Turn = { id: string; items: ThreadItem[] };
-type Thread = { id: string; cwd: string; name?: string; preview?: string; updatedAt: number; turns: Turn[] };
+type Thread = { id: string; cwd: string; name?: string; preview?: string; createdAt?: number; updatedAt: number; turns: Turn[] };
 type ThreadPage<T> = { data: T[]; nextCursor?: string | null };
 const pageSize = 40;
 
@@ -72,7 +72,8 @@ function olderItems<T extends { id: string }>(records: T[], size: number, cursor
 async function metadata(e: NativeEntry) {
   const { thread } = await codexRead<{ thread: Thread }>('thread/read', { threadId: e.sid });
   if (thread.cwd !== e.cwd) throw absent();
-  return { title: thread.name || thread.preview || '', updated: thread.updatedAt * 1000 };
+  return { title: thread.name || thread.preview || '', created: thread.createdAt && thread.createdAt * 1000,
+    updated: thread.updatedAt * 1000 };
 }
 async function codexHistory(e: NativeEntry, cursor: string | undefined, size: number): Promise<NativeHistory> {
   const threadId = e.sid;
@@ -125,7 +126,8 @@ export async function nativeSessions(agent: string, cwd: string, cursor?: string
       cwd, cursor, limit: 40, sortKey: 'updated_at', sourceKinds: ['cli', 'vscode', 'appServer', 'unknown', 'exec'],
     });
     return { sessions: page.data.filter((row) => row.cwd === cwd).map((row) => ({ sid: row.id,
-      title: row.name || row.preview || '', updated: row.updatedAt * 1000 })), next: page.nextCursor || undefined };
+      title: row.name || row.preview || '', created: row.createdAt && row.createdAt * 1000,
+      updated: row.updatedAt * 1000 })), next: page.nextCursor || undefined };
   } catch (error) {
     if (error instanceof Problem) throw error;
     if (cursor && error instanceof CodexReadError && /cursor|pagination/i.test(error.message)) throw invalidCursor();

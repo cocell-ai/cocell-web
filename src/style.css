@@ -1628,6 +1628,16 @@ input {
   white-space: nowrap;
   color: #5c7543;
 }
+.history-sync select {
+  max-width: 50%;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+}
 .history-sync svg {
   width: 15px;
   height: 15px;

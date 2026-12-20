@@ -31,6 +31,9 @@ const loading = new Map<string, Promise<Room>>();
 export function active(id: string) {
   return rooms.get(id);
 }
+export function activeEntries(device: string) {
+  return [...rooms.values()].filter((room) => room.entry.target.startsWith(device + '/')).map((room) => room.entry);
+}
 const subscribers = new Map<string, Set<Listener>>();
 function inactive(e: Entry, error?: string): EventData {
   const init = shared.get(e.agent)?.capabilities?.promptCapabilities;
@@ -68,8 +71,8 @@ export async function conversation(e: Entry, token?: string): Promise<Conversati
     page = await historyPage(e, room);
     if (room !== active(e.id)) throw new Problem('对话状态已更新，请刷新历史后重试', 409);
   }
-  const row = remember({ ...e, title: (page.title || e.title).slice(0, 120), updated: page.updated || e.updated });
-  markOpened(row);
+  const row = remember({ ...e, title: (page.title || e.title).slice(0, 120), created: page.created || e.created,
+    updated: page.updated || e.updated });
   return { entry: visible(row), items: page.items,
     next: page.next ? historyCursor(e.id, page.next, room?.liveId) : undefined, liveId: room?.liveId };
 }
@@ -92,6 +95,7 @@ export async function send(e: Entry, input: FirstPrompt) {
     loading.set(e.id, start(e.target, e.agent, e, { ...input, text }).finally(() => loading.delete(e.id)));
   const room = active(e.id) ?? await loading.get(e.id)!;
   room.send(text, input.image, input.file);
+  return room.entry;
 }
 
 type FirstPrompt = {
@@ -184,7 +188,7 @@ export async function history(target: string, agent: string, cursor?: string) {
   const { cwd } = projectFor(target, agent);
   const page = await nativeSessions(agent, cwd, cursor);
   const sessions = page.sessions.filter(({ sid }) => sid && sid.length <= 512)
-    .map(({ sid, title, updated }) => remember({ target, cwd, agent, sid, title: title.slice(0, 120), updated }))
+    .map(({ sid, title, created, updated }) => remember({ target, cwd, agent, sid, title: title.slice(0, 120), created, updated }))
     .map(({ id, title, updated }) => ({ id, title, updated }));
   return { sessions, next: page.next };
 }
@@ -212,8 +216,8 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     if (e) {
       if (!first) throw new Problem('请填写消息');
       validatePrompt(r, first.text, first.image, first.file);
-      if (hasNativeHistory(agent)) await nativeHistory(e, undefined, 0);
-      else throw new Problem('该 Agent 的原生只读历史尚未实现', 501);
+      const meta = await nativeHistory(e, undefined, 0);
+      e.created ??= meta.created;
       await worker.waitForSession(e.sid);
       projectFor(target, agent, cwd);
       const resume = init.agentCapabilities?.sessionCapabilities?.resume;
@@ -240,10 +244,11 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       if (worker.closed || r.closed) throw new Problem('Agent 已断开');
       r.options = response.configOptions ?? [];
       const text = first.text.trim();
+      const created = Date.now();
       worker.bind(
         r,
         remember({ target, cwd, agent, sid: response.sessionId,
-          title: (text.split('\n')[0] || first.file?.name || '[图片]').slice(0, 120), updated: Date.now() }),
+          title: (text.split('\n')[0] || first.file?.name || '[图片]').slice(0, 120), created, updated: created }),
       );
       r.send(text, first.image, first.file);
     }
@@ -659,6 +664,7 @@ export class Room {
         if (next && completed && !this.closed) {
           try {
             this.send(next);
+            this.entry.queuedAt = this.entry.updated;
           } catch {
             this.close('项目或工具已变更，未发送排队消息');
           }
@@ -687,6 +693,7 @@ export class Room {
     }).then(({ outcome }) => {
       if (outcome === 'promptRequired') throw new Problem('这轮已无法接收插入消息，草稿已保留');
       if (outcome !== 'injected') throw new Problem('Agent 未确认消息已插入，请先检查对话');
+      change(this.entry, this.entry.title, true);
       if (!this.closed) this.update({ sessionUpdate: 'user_message_chunk', messageId: randomUUID(),
         content: { type: 'text', text } });
     }).finally(() => { this.steering = undefined; });

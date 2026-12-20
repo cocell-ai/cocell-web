@@ -6,16 +6,18 @@ import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { projects, refresh, discoveryError } from './catalog.ts';
-import { webLogins } from './storage.ts';
+import { openDatabase, webLogins, webRecent } from './storage.ts';
 import { core, localMode, webToken } from './mode.ts';
 import { chatDevice } from './chat-address.ts';
 import { chatJSON, chatRequest } from './chat-client.ts';
 import { input, json } from './chat-http.ts';
 import { Problem } from './problem.ts';
-import type { Recent } from '../shared.ts';
+import type { Entry, RecentPage, RecentSort } from '../shared.ts';
 
 const hash = (s: string) => createHash('sha256').update(s).digest();
-const logins = webToken ? await webLogins(hash('cocell-web/key/' + webToken).toString('hex')) : undefined;
+const database = webToken || process.env.COCELL_WEB_DATABASE_URL ? openDatabase() : undefined;
+const logins = webToken && database ? await webLogins(database, hash('cocell-web/key/' + webToken).toString('hex')) : undefined;
+const savedRecents = database && webRecent(database);
 const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
 // Refresh the browser cookie on page visits. Server-side logins have no time limit.
 const cookieLifetime = 400 * 24 * 60 * 60;
@@ -57,6 +59,38 @@ function targetDevice(target: unknown) {
 
 function allowedDevice(device: string | undefined): device is string {
   return !!device && (localMode ? device === 'local' : device !== 'local');
+}
+
+type DeviceRecentPage = RecentPage & { queuedActivity?: Pick<Entry, 'id' | 'updated'>[] };
+
+function deviceRecents(device: string, selected: string, sort: RecentSort, limit: number, signal: AbortSignal, live = false) {
+  const query = new URLSearchParams({ device, selected, sort, limit: String(limit) });
+  if (live) query.set('live', '1');
+  return chatJSON<DeviceRecentPage>(device, '/recent?' + query, undefined, signal, 2500);
+}
+
+async function recentPage(device: string, selected: string, sort: RecentSort, limit: number, signal: AbortSignal) {
+  const empty: DeviceRecentPage = { sessions: [], more: false };
+  if (!savedRecents) return await deviceRecents(device, selected, sort, limit, signal).catch(() => empty);
+  try {
+    let [saved, live] = await Promise.all([
+      savedRecents.list(device, sort, limit),
+      deviceRecents(device, selected, sort, limit, signal, true).catch(() => empty),
+    ]);
+    if (live.queuedActivity?.length && await savedRecents.recordQueuedPrompts(device, live.queuedActivity))
+      saved = await savedRecents.list(device, sort, limit);
+    const statuses = new Map(live.sessions.map((row) => [row.id, row]));
+    const sessions = saved.sessions.map((row) => {
+      const room = statuses.get(row.id);
+      return { ...row, title: room?.title || row.title, busy: room?.busy, waiting: room?.waiting };
+    });
+    const current = selected && (sessions.find((row) => row.id === selected) || live.selected ||
+      statuses.get(selected) || await savedRecents.find(device, selected));
+    return { sessions, more: saved.more, selected: current || undefined };
+  } catch {
+    const fallback = await deviceRecents(device, selected, sort, limit, signal).catch(() => empty);
+    return { ...fallback, recentError: true };
+  }
 }
 
 const chatActions = new Set(['new', 'draft', 'skills', 'history/list', 'open', 'options', 'queue', 'send',
@@ -157,10 +191,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const selected = url.searchParams.get('selected') || '';
     const device = localMode ? 'local' : url.searchParams.get('device') || chatDevice(selected);
     const scope = allowedDevice(device) && /^[\w.-]{1,64}$/.test(device);
-    const { sessions, more } = scope ? await chatJSON<{ sessions: Recent[]; more: boolean }>(device,
-      '/recent?' + new URLSearchParams({ device, selected, limit: url.searchParams.get('limit') || '' }),
-      undefined, caller.signal, 2500).catch(() => ({ sessions: [], more: false })) : { sessions: [], more: false };
-    return json(res, { projects: projects(), sessions, more, discoveryError,
+    const sort = url.searchParams.get('sort') === 'created' ? 'created' : 'updated';
+    const limit = Math.min(4096, Math.max(1, Math.trunc(Number(url.searchParams.get('limit')) || 100)));
+    const page = scope ? await recentPage(device, chatDevice(selected) === device ? selected : '', sort, limit, caller.signal)
+      : { sessions: [], more: false };
+    return json(res, { ...page, projects: projects(), discoveryError,
       features: { devices: !localMode, login: !localMode } });
   }
   if (req.method === 'GET' && path === '/api/events') {
@@ -237,7 +272,27 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const device = addressed ? chatDevice(b.id) : targetDevice(b.target);
   if (!allowedDevice(device))
     throw new Problem(addressed ? '找不到对话，请从原生对话列表重新打开' : '无效的项目');
-  return json(res, await chatJSON(device, '/' + action, b, caller.signal));
+  const result = await chatJSON<Entry | undefined>(device, '/' + action, b, caller.signal);
+  const sent = action === 'new' || action === 'send' || action === 'steer';
+  if (savedRecents && (sent || action === 'open')) {
+    try {
+      let row = result;
+      if (sent && !row?.id && typeof b.id === 'string') {
+        // Older device services acknowledge sends without returning the conversation metadata.
+        const page = await deviceRecents(device, b.id, 'updated', 1, caller.signal);
+        row = page.selected ?? page.sessions.find((entry) => entry.id === b.id);
+        if (row) row = { ...row, updated: Date.now() };
+      }
+      if (!row || targetDevice(row.target) !== device || chatDevice(row.id) !== device)
+        throw Error('Device did not return recent conversation metadata');
+      await savedRecents.save(device, row, sent);
+    } catch {
+      if (!sent) throw new Problem('暂时无法保存近期对话，请重试', 503);
+      // The Agent already accepted the prompt. Preserve the successful send response.
+      console.warn('Could not save recent conversation activity');
+    }
+  }
+  return json(res, result);
 }
 const server = createServer((req, res) => {
   void handle(req, res).catch((err) => {

@@ -33,15 +33,14 @@ import {
 } from 'lucide-react';
 import { Transcript } from '@cocell/acp-chat';
 import '@cocell/acp-chat/style.css';
-import type { Entry, Project, Recent, Message, EventData, State, ConversationHistory } from '../shared.ts';
+import type { Entry, Project, RecentPage, RecentSort, Message, EventData, State, ConversationHistory } from '../shared.ts';
 import { Ask } from './forms.tsx';
 import './style.css';
 import './reading.css';
 
-type Home = {
-  more: boolean;
+type Home = RecentPage & {
   login?: boolean;
-  sessions: Recent[];
+  recentError?: boolean;
   projects: Project[];
   discoveryError: boolean;
   features: { devices: boolean; login: boolean };
@@ -532,6 +531,10 @@ function App() {
   const [agent, choose] = useState('');
   const [projectTab, setProjectTab] = useState<'active' | 'completed' | 'archived'>('active');
   const [tab, setTab] = useState<'recent' | 'projects'>('recent');
+  const [recentSort, setRecentSort] = useState<RecentSort>(() => {
+    try { return localStorage.getItem('cocell.recent-sort') === 'created' ? 'created' : 'updated'; }
+    catch { return 'updated'; }
+  });
   const [query, search] = useState('');
   const [error, setError] = useState('');
   const [pending, setPending] = useState('');
@@ -569,6 +572,7 @@ function App() {
   const page = route(hash);
   const entry =
     home?.sessions.find((s) => s.id === page.session) ||
+    (home?.selected?.id === page.session ? home.selected : undefined) ||
     (extra?.id === page.session ? extra : undefined);
   const device = home?.features?.devices === false ? 'local' : entry ? deviceOf(entry.target) : page.device;
   const activeDevice = useRef('');
@@ -585,6 +589,7 @@ function App() {
         device: current.device,
         selected: current.session,
         limit: String(limit.current),
+        sort: recentSort,
       });
       const h = await api<Home>('home?' + params);
       if (g === generation.current) setHome(h.login ? null : h);
@@ -636,7 +641,7 @@ function App() {
       window.removeEventListener('signedout', logout);
       window.removeEventListener('hashchange', nav);
     };
-  }, [home === null]);
+  }, [home === null, recentSort]);
   const all = (home?.projects || []).filter(
     (p) => deviceOf(p.target) === device && p.agents.length,
   );
@@ -767,17 +772,12 @@ function App() {
   }
   const changeStatus = (p: Project, archive = false) =>
     run('status', async () => {
-      if (
-        archive &&
-        !confirm('确认立即归档 ' + p.target + '？项目目录和内容会保留。')
-      )
-        return;
       await projectAction(
         p.target,
         archive ? 'archive' : p.status === 'active' ? 'complete' : 'restore',
       );
       if (device !== activeDevice.current) return;
-      if (p.status !== 'active') setProjectTab(archive ? 'archived' : 'active');
+      if (archive || p.status !== 'active') setProjectTab(archive ? 'archived' : 'active');
       await load();
     });
   const refresh = () =>
@@ -892,8 +892,22 @@ function App() {
               <History />
               原生对话
             </button>
+            <select
+              aria-label="近期对话排序"
+              value={recentSort}
+              onChange={(event) => {
+                const sort = event.currentTarget.value === 'created' ? 'created' : 'updated';
+                limit.current = 100;
+                try { localStorage.setItem('cocell.recent-sort', sort); } catch {}
+                setRecentSort(sort);
+              }}
+            >
+              <option value="updated">按更新时间</option>
+              <option value="created">按创建时间</option>
+            </select>
           </div>
         )}
+        {tab === 'recent' && home.recentError && <small className="warn">近期对话暂时无法同步</small>}
         {home.discoveryError && <small className="warn">连接 CoCell 失败</small>}
         {error && !showNew && <p role="alert">{error}</p>}
 
@@ -934,7 +948,7 @@ function App() {
                   onClick={() => showDrawer(false)}
                   href={'#' + s.id}
                   aria-current={hash === s.id ? 'page' : undefined}
-                  title={[s.title || '新对话', name(s.target), label(s.agent), date(s.updated)]
+                  title={[s.title || '新对话', name(s.target), label(s.agent), date(recentSort === 'created' ? s.created ?? s.updated : s.updated)]
                     .filter(Boolean)
                     .join(' · ')}
                 >
@@ -984,7 +998,7 @@ function App() {
                     </small>
                   </div>
                 </button>
-                {p.status === 'completed' && p.connected && (
+                {(p.status === 'active' || p.status === 'completed') && p.managed != null && p.connected && (
                   <button
                     className="project-action"
                     aria-label={'立即归档 ' + name(p.target)}
@@ -1062,9 +1076,10 @@ function App() {
           initialAgent={sync.agent}
           close={() => setSync(undefined)}
           open={async (id) => {
-            const { entry: opened } = await api<ConversationHistory>('history?' + new URLSearchParams({ selected: id }));
+            const opened = await api<Entry>('open', { id });
             setExtra(opened);
-            location.hash = opened.id;
+            if (location.hash === '#' + opened.id) void load();
+            else location.hash = opened.id;
           }}
         />
       )}
@@ -1181,7 +1196,7 @@ function App() {
                     <div className="grow">
                       <strong>{s.title || '新对话'}</strong>
                     </div>
-                    <time>{date(s.updated)}</time>
+                    <time>{date(recentSort === 'created' ? s.created ?? s.updated : s.updated)}</time>
                   </a>
                 ))}
             </div>

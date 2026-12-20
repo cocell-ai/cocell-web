@@ -160,7 +160,7 @@ export async function history(target: string, agent: string, cursor?: string) {
 function projectFor(target: string, agent: string, cwd?: string) {
   const project = projects().find((p) => p.target === target);
   if (!project?.online) throw new Problem('项目离线，请刷新后再试');
-  if (!project.agents.includes(agent)) throw new Problem('项目未注册该 ACP 命令');
+  if (!project.agents.includes(agent)) throw new Problem('该设备未配置此 ACP 工具');
   if (cwd !== undefined && cwd !== project.cwd) throw new Problem('工作目录已改变，无法打开原对话');
   return project;
 }

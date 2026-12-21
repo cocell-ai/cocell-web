@@ -85,12 +85,12 @@ export function Browser({
   target,
   initial,
   line,
-  standalone,
+  exitHref,
 }: {
   target: string;
   initial?: string;
   line?: number;
-  standalone?: boolean;
+  exitHref?: string;
 }) {
   const [view, go] = useState<View>({ path: initial || '', file: !!initial, line });
   const [saved, setSaved] = useState(() => favorites(target));
@@ -203,6 +203,12 @@ export function Browser({
             <RefreshCw />
           </button>
         )}
+        {exitHref && (
+          <a className="preview-dismiss" href={exitHref}>
+            <X aria-hidden="true" />
+            退出预览
+          </a>
+        )}
       </div>
       {file && (
         <div className="file-actions">
@@ -217,8 +223,8 @@ export function Browser({
           <a href={url + '&download=1'} download>
             下载
           </a>
-          {!standalone && (
-            <a target="_blank" rel="noopener noreferrer" href={'/?' + params}>
+          {!exitHref && (
+            <a target="_blank" rel="noopener noreferrer" href={'/?' + params + window.location.hash}>
               独立打开 ↗
             </a>
           )}
@@ -444,8 +450,9 @@ export function Preview({
                 </button>
               ))}
             <strong title={target}>{target}</strong>
-            <button className="icon" aria-label="关闭预览" onClick={() => ref.current?.close()}>
-              <X />
+            <button className="preview-dismiss" aria-label="关闭预览" onClick={() => ref.current?.close()}>
+              <X aria-hidden="true" />
+              关闭
             </button>
           </div>
           {tab && capabilities.files && (

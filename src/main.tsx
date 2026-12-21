@@ -2,6 +2,7 @@ import { openService } from './service';
 import { HistorySync, agentLabel as label } from './HistorySync';
 import { DevicePairing, Devices, NewProject } from './Devices';
 import { AgentPicker, deviceHref, deviceName, deviceOf, route } from './AgentPicker';
+import { AppSettings, MobileNavigation, type NavigationPanel } from './Navigation';
 import { useMobileViewport } from './useMobileViewport';
 import { localService } from '../shared.ts';
 import { Composer, FirstMessage } from './Composer';
@@ -13,14 +14,13 @@ import { createRoot } from 'react-dom/client';
 import {
   ArrowRight,
   Plus,
-  Menu,
   RefreshCw,
   MessagesSquare,
   Folder,
   ChevronRight,
   PanelLeft,
   ArrowLeftRight,
-  LogOut,
+  Settings,
   Check,
   LoaderCircle,
   MessageSquare,
@@ -37,6 +37,7 @@ import type { Entry, Project, RecentPage, RecentSort, Message, EventData, State,
 import { Ask } from './forms.tsx';
 import './style.css';
 import './reading.css';
+import './navigation.css';
 
 type Home = RecentPage & {
   login?: boolean;
@@ -118,14 +119,12 @@ function Chat({
   entry,
   onChange,
   drawer,
-  back,
   toggle,
 }: {
   capabilities?: Project['capabilities'];
   entry: Entry;
   onChange: () => void;
   drawer: boolean;
-  back: () => void;
   toggle: () => void;
 }) {
   const [title, setTitle] = useState(entry.title);
@@ -446,9 +445,6 @@ function Chat({
   return (
     <section className="chat" inert={drawer}>
       <header>
-        <button aria-label="打开导航" className="mobile icon" onClick={back}>
-          <Menu />
-        </button>
         <button aria-label="切换侧栏" className="desktop icon" onClick={toggle}>
           <PanelLeft />
         </button>
@@ -488,7 +484,7 @@ function Chat({
         <article
           ref={transcript}
           onClick={(e) => {
-            const summary = (e.target as Element).closest('.acp-turn-activity summary');
+            const summary = (e.target as Element).closest('.acp-turn-activity summary, .acp-answer > summary');
             if (summary?.parentElement instanceof HTMLDetailsElement && !summary.parentElement.open) {
               sticky.current = false;
             }
@@ -531,7 +527,15 @@ function Chat({
           )}
         </article>
       </div>
-      <footer>
+      <footer
+        onFocus={(e) => {
+          const element = scroll.current;
+          if (element && e.target.matches('.compose textarea') &&
+            element.scrollHeight - element.clientHeight - element.scrollTop < followDistance) {
+            bottom();
+          }
+        }}
+      >
         {away && (
           <button className="down icon" aria-label="回到底部" onClick={bottom}>
             <ArrowDown />
@@ -575,19 +579,26 @@ function App() {
   const [error, setError] = useState('');
   const [pending, setPending] = useState('');
   const [notice, setNotice] = useState('');
+  const [navigation, setNavigation] = useState<NavigationPanel>();
   const shell = useMobileViewport(!!home);
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width:760px)').matches);
   useEffect(() => {
     const media = matchMedia('(max-width:760px)');
-    const update = () => setNarrow(media.matches);
+    const update = () => {
+      setNarrow(media.matches);
+      if (!media.matches) setNavigation((panel) => panel === 'devices' ? undefined : panel);
+    };
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, []);
   const [drawer, showDrawer] = useState(false);
   useEffect(() => {
-    if (!drawer) return;
+    if (!drawer && !navigation) return;
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') showDrawer(false);
+      if (e.key === 'Escape') {
+        showDrawer(false);
+        setNavigation(undefined);
+      }
     };
     const wide = matchMedia('(min-width:761px)');
     const close = () => showDrawer(false);
@@ -597,7 +608,7 @@ function App() {
       wide.removeEventListener('change', close);
       window.removeEventListener('keydown', escape);
     };
-  }, [drawer]);
+  }, [drawer, navigation]);
   const [collapsed, collapse] = useState(false);
   const [hash, setHash] = useState(location.hash.slice(1));
   const [extra, setExtra] = useState<Entry>();
@@ -640,6 +651,7 @@ function App() {
   useEffect(() => {
     const logout = () => {
       showDrawer(false);
+      setNavigation(undefined);
       generation.current++;
       setHome(null);
       setExtra(undefined);
@@ -648,6 +660,7 @@ function App() {
     };
     const nav = () => {
       showDrawer(false);
+      setNavigation((panel) => panel === 'settings' ? undefined : panel);
       const nextHash = location.hash.slice(1);
       const next = route(nextHash);
       setHash(nextHash);
@@ -748,7 +761,7 @@ function App() {
           target={fileTarget}
           initial={file}
           line={Number(params.get('line')) || undefined}
-          standalone
+          exitHref={'/' + (location.hash || (home.features.devices ? deviceHref(deviceOf(fileTarget)) : ''))}
         />
       </div>
     );
@@ -826,10 +839,45 @@ function App() {
       await api('logout', {});
       window.dispatchEvent(new Event('signedout'));
     });
+  const devices = home.features.devices
+    ? [...new Set(home.projects.filter((p) => p.agents.length).map((p) => deviceOf(p.target)))].sort()
+    : ['local'];
+  const showNavigation = (panel?: NavigationPanel) => {
+    showDrawer(false);
+    setNavigation(panel);
+  };
+  const navigationBar = (
+    <MobileNavigation
+      device={device}
+      devices={devices}
+      conversationsOpen={!!device && (drawer || (!entry && !showNew && tab === 'recent'))}
+      panel={navigation}
+      showPanel={showNavigation}
+      selectDevice={(id) => { location.hash = deviceHref(id); }}
+      conversations={() => {
+        setNavigation(undefined);
+        setTab('recent');
+        search('');
+        if (!device && devices.length) location.hash = deviceHref(devices[0]);
+        else if (entry || showNew) showDrawer(!drawer);
+      }}
+    />
+  );
+  const settingsPage = navigation === 'settings' && (
+    <AppSettings
+      devices={home.features.devices}
+      refresh={refresh}
+      logout={home.features.login ? logout : undefined}
+      signingOut={pending === 'logout'}
+      error={error}
+      close={() => setNavigation(undefined)}
+    />
+  );
+  const navOpen = drawer || !!navigation;
   if (!device)
     return (
       <main ref={shell} className="agent-home">
-        <div className="picker-inner">
+        <div className="picker-inner" inert={!!navigation}>
           <Brand />
           {hash === 'devices' ? (
             <Devices projects={home.projects} refresh={refresh} />
@@ -838,7 +886,7 @@ function App() {
               projects={home.projects}
               refreshing={pending === 'refresh'}
               refresh={refresh}
-              logout={logout}
+              settings={() => showNavigation('settings')}
               warning={
                 error ||
                 (home.discoveryError
@@ -850,6 +898,8 @@ function App() {
             />
           )}
         </div>
+        {settingsPage}
+        {navigationBar}
       </main>
     );
   return (
@@ -865,7 +915,7 @@ function App() {
       {drawer && (
         <button className="shade" aria-label="收起导航" onClick={() => showDrawer(false)} />
       )}
-      <aside>
+      <aside inert={!!navigation}>
         <div className="top">
           <Brand />
           {drawer && (
@@ -1093,10 +1143,10 @@ function App() {
             <RefreshCw className={pending === 'refresh' ? 'spin' : ''} />
             刷新项目
           </button>
-          {home.features.login && <button className="logout" aria-label="退出登录" onClick={logout}>
-            <LogOut />
-            退出
-          </button>}
+          <button className="desktop" onClick={() => showNavigation('settings')}>
+            <Settings />
+            设置
+          </button>
         </div>
         <div className="bottom">
           <span className={'dot ' + (!home.discoveryError ? 'live' : '')} />
@@ -1123,18 +1173,14 @@ function App() {
         <Chat
           key={entry.id}
           capabilities={home.projects.find((p) => p.target === entry.target)?.capabilities}
-          drawer={drawer}
+          drawer={navOpen}
           entry={entry}
-          back={() => showDrawer(true)}
           toggle={() => collapse((c) => !c)}
           onChange={soon}
         />
       ) : (
-        <section className="start" inert={drawer}>
+        <section className="start" inert={navOpen}>
           <header>
-            <button className="mobile icon" aria-label="打开导航" onClick={() => showDrawer(true)}>
-              <Menu />
-            </button>
             <button
               aria-label="切换侧栏"
               className="desktop icon"
@@ -1206,7 +1252,7 @@ function App() {
                   key={project.target + '/' + selected}
                   target={project.target}
                   agent={selected}
-                  drawer={drawer}
+                  drawer={navOpen}
                   created={(e) => {
                     setExtra(e);
                     location.hash = e.id;
@@ -1239,6 +1285,8 @@ function App() {
           </div>
         </section>
       )}
+      {settingsPage}
+      {navigationBar}
     </main>
   );
 }

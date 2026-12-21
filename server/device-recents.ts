@@ -1,15 +1,13 @@
 import { lstatSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { RecentSort } from '../shared.ts';
 import type { NativeEntry } from './sessions.ts';
+import { lifecycleDir } from './chat-socket.ts';
 
 export function openDeviceRecents() {
-  const root = process.env.COCELL_PROJECT_DIR ??
-    join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'cocell', 'lifecycle');
-  if (!isAbsolute(root)) throw Error('Expected an absolute COCELL_PROJECT_DIR');
-  const file = join(root, 'projects.sqlite');
+  if (!isAbsolute(lifecycleDir)) throw Error('Expected an absolute COCELL_PROJECT_DIR');
+  const file = join(lifecycleDir, 'projects.sqlite');
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
     throw Error('Expected a private CoCell lifecycle database');

@@ -1,6 +1,6 @@
-import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { api, daemonApi } from '@cocell/cli/api';
+import { runDir } from './chat-socket.ts';
 
 const mode = process.env.COCELL_WEB_MODE ?? 'collaborative';
 if (mode !== 'local' && mode !== 'collaborative') throw Error('Expected COCELL_WEB_MODE=local|collaborative');
@@ -10,7 +10,7 @@ if (!localMode && (!webToken || webToken.length < 16))
   throw Error('Set COCELL_WEB_TOKEN (at least 16 characters)');
 
 export const socketPath = localMode ? process.env.COCELL_WEB_SOCKET_PATH ??
-  join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'cocell', 'connector.sock') : undefined;
+  join(runDir, 'connector.sock') : undefined;
 if (socketPath !== undefined && !isAbsolute(socketPath)) throw Error('Expected an absolute CoCell socket path');
 
 export function core<T = any>(path: string, method = 'GET', data?: object) {

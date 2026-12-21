@@ -3,9 +3,9 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { chatSocket, listenChatSocket } from './chat-socket.ts';
 import { input, json } from './chat-http.ts';
-import { discoveryError, refreshProjects } from './device-catalog.ts';
-import { chatSocketLockName, entry, initializeAddresses, markOpened, queuedActivity, recent, visible, type NativeEntry } from './sessions.ts';
-import { active, activeEntries, closeWorkers, conversation, create, draft, draftSkills, history, projectFor,
+import { discoveryError, recentProjects, refreshProjects } from './device-catalog.ts';
+import { chatSocketLockName, closeRecents, entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
+import { active, closeWorkers, conversation, create, draft, draftSkills, history, importConversation, projectFor,
   reconcileWorkers, send, subscribe, warmWorkers } from './room.ts';
 import { closeHistoryReader } from './codex-history.ts';
 import { Problem } from './problem.ts';
@@ -39,17 +39,17 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'GET' && path === '/recent') {
     const device = url.searchParams.get('device') || '';
     if (!/^[\w.-]{1,64}$/.test(device)) throw new Problem('无效的设备');
+    if (discoveryError) await refreshProjects();
+    if (discoveryError) throw new Problem('设备项目目录暂时不可用', 503);
     const selected = url.searchParams.get('selected');
-    const chosen = selected ? active(selected)?.entry ?? entry(selected) : undefined;
+    const chosen = selected ? entry(selected) : undefined;
+    if (selected && (!chosen || !chosen.target.startsWith(device + '/')))
+      throw new Problem('该对话尚未导入，请从原生对话列表导入', 404);
     const sort = url.searchParams.get('sort') === 'created' ? 'created' : 'updated';
-    const live = url.searchParams.get('live') === '1';
-    const { rows, more } = live ? { rows: activeEntries(device), more: false }
-      : recent(Number(url.searchParams.get('limit')) || 100, device, sort);
-    const selectedEntry = chosen?.target.startsWith(device + '/') ? visible(chosen) : undefined;
+    const { rows, more } = recent(Number(url.searchParams.get('limit')) || 100, recentProjects(device), sort);
     return json(res, {
       more,
-      selected: selectedEntry,
-      queuedActivity: live ? queuedActivity(device) : undefined,
+      selected: chosen && visible(chosen),
       sessions: rows.map((row) => {
         const room = active(row.id);
         return { ...visible(row), busy: !!room?.busy, waiting: !!room?.pending.size };
@@ -58,7 +58,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === 'GET' && (path === '/events' || path === '/history')) {
     const id = url.searchParams.get(path === '/history' ? 'selected' : 'id') || '';
-    const e = active(id)?.entry ?? entry(id);
+    const e = entry(id);
     if (!e) throw new Problem('找不到对话，请从原生对话列表重新打开', 404);
     if (discoveryError) await refreshProjects();
     if (res.destroyed) return;
@@ -79,13 +79,13 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (b.cursor !== undefined && typeof b.cursor !== 'string') throw new Problem('无效的分页参数');
     return json(res, await history(b.target, b.agent, b.cursor));
   }
-  const e = typeof b.id === 'string' && (active(b.id)?.entry ?? entry(b.id));
-  if (!e) throw new Problem('找不到对话，请从原生对话列表重新打开', 404);
   if (path === '/open') {
-    const history = await conversation(e);
-    markOpened(e);
-    return json(res, history.entry);
+    if (typeof b.sid !== 'string' || !b.sid || b.sid.length > 512)
+      throw new Problem('无效的原生会话 ID');
+    return json(res, await importConversation(b.target, b.agent, b.sid));
   }
+  const e = typeof b.id === 'string' && entry(b.id);
+  if (!e) throw new Problem('找不到对话，请从原生对话列表重新打开', 404);
   if (path === '/send') return json(res, visible(await send(e, b)));
   const room = active(e.id);
   if (!room) {
@@ -143,7 +143,7 @@ function stop() {
   clearInterval(scan);
   closeHistoryReader();
   closeWorkers();
-  server.close();
+  server.close(closeRecents);
   server.closeAllConnections();
 }
 process.once('SIGTERM', stop);

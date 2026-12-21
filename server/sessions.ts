@@ -1,11 +1,14 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readFileSync, writeFileSync, constants } from 'node:fs';
 import type { Entry, RecentSort } from '../shared.ts';
-import { chatDevice } from './chat-address.ts';
+import { chatAddress } from './chat-address.ts';
+import { openDeviceRecents } from './device-recents.ts';
 
-export type NativeEntry = Entry & { sid: string; released?: boolean; queuedAt?: number };
+export type NativeEntry = Entry & { sid: string; released?: boolean };
 const references = new Map<string, NativeEntry>();
-const opened = new Set<string>();
+let storage: ReturnType<typeof openDeviceRecents> | undefined;
+const recents = () => storage ??= openDeviceRecents();
+export function closeRecents() { storage?.close(); }
 
 let key: Buffer;
 export function initializeAddresses(file: string) {
@@ -48,10 +51,11 @@ export function readHistoryCursor(id: string, token: string): [string, string | 
 
 export function remember(input: Omit<NativeEntry, 'id'>) {
   const { target, cwd, agent, sid } = input;
-  const value = target.split('/')[0] + '~' + Buffer.from(JSON.stringify([target, cwd, agent, sid])).toString('base64url');
-  const id = value + '.' + mac(value).toString('base64url');
+  const id = chatAddress(target.split('/')[0], agent, sid);
   let row = references.get(id);
   if (row) {
+    if (row.target !== target || row.cwd !== cwd || row.agent !== agent || row.sid !== sid)
+      throw Error('Native session is already bound to another project');
     row.created ??= input.created;
     if (input.updated >= row.updated) {
       row.updated = input.updated;
@@ -65,41 +69,29 @@ export function remember(input: Omit<NativeEntry, 'id'>) {
   if (references.size > 4096) {
     const oldest = references.values().next().value!;
     references.delete(oldest.id);
-    opened.delete(oldest.id);
   }
   return row;
 }
 
 export function entry(id: string) {
-  if (!chatDevice(id)) return;
-  const known = references.get(id);
-  if (known) return known;
-  const value = id.slice(0, -44);
-  const signature = Buffer.from(id.slice(-43), 'base64url');
-  if (!timingSafeEqual(mac(value), signature) || signature.toString('base64url') !== id.slice(-43)) return;
-  const [target, cwd, agent, sid] = JSON.parse(Buffer.from(value.slice(value.indexOf('~') + 1), 'base64url').toString());
-  return remember({ target, cwd, agent, sid, title: '', updated: 0 });
+  const stored = recents().find(id);
+  if (stored) return remember(stored);
 }
-export function markOpened(row: NativeEntry) { if (references.has(row.id)) opened.add(row.id); }
+
+export function markOpened(row: NativeEntry) { recents().save(row); }
 
 export function visible({ id, target, cwd, agent, title, created, updated }: NativeEntry): Entry {
   return { id, target, cwd, agent, title, created, updated };
 }
 
-export function recent(limit: number, device: string, sort: RecentSort) {
+export function recent(limit: number, projects: { target: string; cwd: string }[], sort: RecentSort) {
   const size = Math.min(Math.max(1, Math.trunc(limit)), 4096);
-  const time = (row: NativeEntry) => sort === 'created' ? row.created ?? row.updated : row.updated;
-  const rows = [...opened].map((id) => references.get(id)!).filter((row) =>
-    row.target.startsWith(device + '/')).sort((a, b) => time(b) - time(a) || a.id.localeCompare(b.id));
-  return { rows: rows.slice(0, size), more: rows.length > size };
-}
-
-export function queuedActivity(device: string) {
-  return [...references.values()].flatMap(({ id, target, queuedAt }) =>
-    queuedAt && target.startsWith(device + '/') ? [{ id, updated: queuedAt }] : []);
+  return recents().list(projects, sort, size);
 }
 
 export function change(row: NativeEntry, title: string, touch: boolean) {
   row.title = title.trim().slice(0, 120) || row.title;
   if (touch) row.updated = Date.now();
+  try { recents().save(row); }
+  catch { console.warn('Could not update imported conversation activity'); }
 }

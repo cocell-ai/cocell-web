@@ -2,15 +2,13 @@ import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 
 import {
   ArrowLeft,
   ChevronRight,
-  ClipboardPaste,
   FilePlus2,
-  ImagePlus,
   Plus,
   Search,
   Sparkles,
   X,
 } from 'lucide-react';
-import { clipboardImage, type useAttachments } from './ComposerImage';
+import type { useAttachments } from './ComposerImage';
 import type { Skill } from '../shared';
 import './composer-menu.css';
 
@@ -259,19 +257,8 @@ export function ComposerMenu({
           <div className="add-list">
             {(canImage || canFile) && (
               <button onClick={pickFile}>
-                {canFile ? <FilePlus2 /> : <ImagePlus />}
-                {canFile ? (canImage ? '添加图片和文件' : '添加文本文件') : '选择图片'}
-              </button>
-            )}
-            {canImage && (
-              <button
-                onClick={() => {
-                  p.close();
-                  void a.add(clipboardImage);
-                }}
-              >
-                <ClipboardPaste />
-                从剪贴板粘贴
+                <FilePlus2 />
+                添加文件
               </button>
             )}
             <button onClick={() => p.setMenu('skills')}>

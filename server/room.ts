@@ -7,6 +7,7 @@ import {
   type ClientConnection,
   type InitializeResponse,
   type NewSessionRequest,
+  type PromptResponse,
   type SessionUpdate,
   type SessionConfigOption,
   type ElicitationSchema,
@@ -31,9 +32,7 @@ const loading = new Map<string, Promise<Room>>();
 export function active(id: string) {
   return rooms.get(id);
 }
-export function activeEntries(device: string) {
-  return [...rooms.values()].filter((room) => room.entry.target.startsWith(device + '/')).map((room) => room.entry);
-}
+
 const subscribers = new Map<string, Set<Listener>>();
 function inactive(e: Entry, error?: string): EventData {
   const init = shared.get(e.agent)?.capabilities?.promptCapabilities;
@@ -60,6 +59,7 @@ export function subscribe(e: Entry, listener: Listener) {
 export async function conversation(e: Entry, token?: string): Promise<ConversationHistory> {
   projectFor(e.target, e.agent, e.cwd);
   let room = active(e.id);
+  if (!room && !token && isClaude(e.agent)) room = await resumeRoom(e);
   const [cursor, liveId] = (token && readHistoryCursor(e.id, token)) || [];
   if (token && (!cursor || (liveId ?? undefined) !== room?.liveId))
     throw new Problem('对话状态或分页已更新，请刷新历史后重试', 409);
@@ -88,12 +88,22 @@ async function historyPage(e: Entry, room?: Room, cursor?: string) {
     throw error;
   }
 }
+function isClaude(agent: string) {
+  return agent === 'claude-agent-acp' || agent === 'shared-claude-agent-acp';
+}
+
+function resumeRoom(entry: Entry, first?: FirstPrompt) {
+  const current = active(entry.id) ?? loading.get(entry.id);
+  if (current) return current;
+  const pending = start(entry.target, entry.agent, entry, first).finally(() => loading.delete(entry.id));
+  loading.set(entry.id, pending);
+  return pending;
+}
+
 export async function send(e: Entry, input: FirstPrompt) {
   const text = typeof input.text === 'string' ? input.text.trim() : input.text;
   validateText(text, input.image, input.file);
-  if (!loading.has(e.id) && !active(e.id))
-    loading.set(e.id, start(e.target, e.agent, e, { ...input, text }).finally(() => loading.delete(e.id)));
-  const room = active(e.id) ?? await loading.get(e.id)!;
+  const room = await resumeRoom(e, { ...input, text });
   room.send(text, input.image, input.file);
   return room.entry;
 }
@@ -188,9 +198,17 @@ export async function history(target: string, agent: string, cursor?: string) {
   const { cwd } = projectFor(target, agent);
   const page = await nativeSessions(agent, cwd, cursor);
   const sessions = page.sessions.filter(({ sid }) => sid && sid.length <= 512)
-    .map(({ sid, title, created, updated }) => remember({ target, cwd, agent, sid, title: title.slice(0, 120), created, updated }))
-    .map(({ id, title, updated }) => ({ id, title, updated }));
+    .map(({ sid, title, updated }) => ({ id: sid, title: title.slice(0, 120), updated }));
   return { sessions, next: page.next };
+}
+
+export async function importConversation(target: string, agent: string, sid: string) {
+  const { cwd } = projectFor(target, agent);
+  const loaded = await nativeHistory({ id: '', target, cwd, agent, sid, updated: 0, title: '' });
+  const row = remember({ target, cwd, agent, sid, title: loaded.title.slice(0, 120),
+    created: loaded.created, updated: loaded.updated });
+  markOpened(row);
+  return visible(row);
 }
 
 export function projectFor(target: string, agent: string, cwd?: string) {
@@ -214,23 +232,25 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     const api = worker.conn.agent;
     const cwd = project.cwd;
     if (e) {
-      if (!first) throw new Problem('请填写消息');
-      validatePrompt(r, first.text, first.image, first.file);
-      const meta = await nativeHistory(e, undefined, 0);
-      e.created ??= meta.created;
+      if (first) validatePrompt(r, first.text, first.image, first.file);
+      const replay = isClaude(agent);
+      if (!replay) {
+        const meta = await nativeHistory(e, undefined, 0);
+        e.created ??= meta.created;
+      }
       await worker.waitForSession(e.sid);
       projectFor(target, agent, cwd);
-      const resume = init.agentCapabilities?.sessionCapabilities?.resume;
+      const resume = !replay && init.agentCapabilities?.sessionCapabilities?.resume;
       if (!resume && !init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持恢复对话');
       worker.bind(r, e);
-      r.loadingHistory = true;
+      r.loadingHistory = !replay;
       const response = await api.request(resume ? 'session/resume' : 'session/load',
         { cwd, mcpServers: [], sessionId: e.sid }, deadline());
       r.loadingHistory = false;
       r.options = response.configOptions ?? [];
       // Capture the saved boundary while this worker owns the native writer and
       // before sending. The continuation is exclusive of this one saved item.
-      r.anchor = await nativeHistory(e, undefined, 1);
+      if (!replay) r.anchor = await nativeHistory(e, undefined, 1);
     } else {
       if (!first) throw new Problem('请填写首条消息');
       r.created = true;
@@ -250,13 +270,13 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
         remember({ target, cwd, agent, sid: response.sessionId,
           title: (text.split('\n')[0] || first.file?.name || '[图片]').slice(0, 120), created, updated: created }),
       );
+      markOpened(r.entry);
       r.send(text, first.image, first.file);
     }
     if (worker.closed || r.closed) throw new Problem('Agent 已断开');
     projectFor(target, agent, cwd);
     rooms.set(r.entry.id, r);
     r.entry.released = false;
-    markOpened(r.entry);
     publish(r.entry.id, { ...r.snapshot(), reset: true });
     return r;
   } catch (err) {
@@ -617,21 +637,16 @@ export class Room {
     this.turn = randomUUID();
     change(this.entry, this.entry.title, true);
     this.apply({ type: 'start' });
-    this.update({
-      sessionUpdate: 'user_message_chunk',
-      content: {
-        type: 'text',
-        text: (image ? '[图片] ' : '') + (file ? '[文件 ' + file.name + '] ' : '') + text,
-      },
-    });
+    const imagePart = image ? { type: 'image' as const, data: image.split(',')[1], mimeType: 'image/jpeg' } : undefined;
+    if (imagePart) this.update({ sessionUpdate: 'user_message_chunk', content: imagePart });
+    const caption = (file ? '[文件 ' + file.name + '] ' : '') + text;
+    if (caption) this.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: caption } });
     let completed = false;
     void this.conn.agent
-      .request('session/prompt', {
+      .request<PromptResponse>('session/prompt', {
         sessionId: this.entry.sid,
         prompt: [
-          ...(image
-            ? [{ type: 'image' as const, data: image.split(',')[1], mimeType: 'image/jpeg' }]
-            : []),
+          ...(imagePart ? [imagePart] : []),
           ...(file
             ? [
                 {
@@ -664,7 +679,6 @@ export class Room {
         if (next && completed && !this.closed) {
           try {
             this.send(next);
-            this.entry.queuedAt = this.entry.updated;
           } catch {
             this.close('项目或工具已变更，未发送排队消息');
           }

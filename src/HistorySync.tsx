@@ -18,7 +18,7 @@ export function HistorySync({
   target?: string;
   initialAgent?: string;
   close: () => void;
-  open: (id: string) => Promise<void>;
+  open: (target: string, agent: string, sid: string) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [picked, pick] = useState('');
@@ -42,7 +42,7 @@ export function HistorySync({
         if (!saving) close();
       }}
     >
-      <h2 id="sync-title">打开原生对话</h2>
+      <h2 id="sync-title">导入原生对话</h2>
       {target ? (
         <p className="history-target">{target}</p>
       ) : (
@@ -112,7 +112,7 @@ function HistoryList({
   target: string;
   agent: string;
   close: () => void;
-  open: (id: string) => Promise<void>;
+  open: (target: string, agent: string, sid: string) => Promise<void>;
   saving: boolean;
   setSaving: (v: boolean) => void;
 }) {
@@ -153,7 +153,7 @@ function HistoryList({
     setSaving(true);
     fail('');
     try {
-      await open(id);
+      await open(target, agent, id);
       close();
     } catch (e) {
       fail((e as Error).message);

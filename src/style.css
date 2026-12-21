@@ -1155,7 +1155,7 @@ input {
     display: flex;
   }
   .shell .desktop,
-  .shell aside .switch-agent,
+  .shell aside .sidebar-agent,
   .shell.detail aside,
   .shell:not(.detail) .start,
   .crumbs > span,
@@ -1354,77 +1354,14 @@ input {
   margin: 0 auto;
   max-width: 520px;
 }
-.device-picker {
-  margin-top: clamp(32px, 10vh, 100px);
+.sidebar-agent {
+  margin-bottom: 18px;
 }
-.device-picker .between {
-  margin: 0 0 18px;
-}
-.device-picker .between button,
-.device-picker summary {
-  color: var(--muted);
-  font-size: 13px;
-  min-height: 44px;
-}
-.device-picker summary {
-  cursor: pointer;
-  margin-top: 14px;
-}
-.device-picker summary::before {
-  content: '›';
-  font-size: 20px;
-  transition: transform 0.15s;
-}
-.device-picker details[open] summary::before {
-  transform: rotate(90deg);
-}
-.device-card,
-.switch-agent,
-.device-mark,
-.device-status {
+.switch-agent {
   display: flex;
   align-items: center;
   gap: 9px;
-}
-.device-card {
-  margin: 12px 0;
-  color: inherit;
-  background: #fff;
-  border: 1px solid var(--line);
-  padding: 18px 15px;
-  border-radius: 16px;
-  box-shadow: 0 2px 5px #26351806;
-}
-.device-card:hover,
-.switch-agent:hover {
-  background: #f9fbf5;
-  border-color: #acb69c;
-}
-.device-card strong {
-  font-size: 17px;
-}
-.device-card small {
-  font-size: 12px;
-  margin-top: 2px;
-}
-.device-mark {
-  height: 42px;
-  width: 42px;
-  justify-content: center;
-  border-radius: 13px;
-  color: var(--accent);
-  background: var(--tint);
-  font-weight: 650;
-  margin-right: 3px;
-}
-.device-status,
-.device-card > svg {
-  gap: 5px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.switch-agent {
-  margin: 0 0 18px;
+  width: 100%;
   padding: 8px 12px;
   min-height: 38px;
   border-radius: 8px;

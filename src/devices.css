@@ -172,19 +172,3 @@
 .project-create-form button {
   font-size: 13px;
 }
-.picker-manage {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 22px;
-  padding: 13px 14px;
-  font-weight: 550;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-}
-.picker-manage:hover {
-  background: var(--tint);
-}
-.picker-manage svg:last-child {
-  margin-left: auto;
-}

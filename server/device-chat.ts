@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { chatSocket, listenChatSocket } from './chat-socket.ts';
+import { chatSocket, configDir, listenChatSocket } from './chat-socket.ts';
 import { input, json } from './chat-http.ts';
 import { discoveryError, recentProjects, refreshProjects } from './device-catalog.ts';
 import { chatSocketLockName, closeRecents, entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
@@ -12,11 +12,14 @@ import { Problem } from './problem.ts';
 import type { EventData } from '../shared.ts';
 
 const directory = dirname(chatSocket);
-mkdirSync(directory, { recursive: true, mode: 0o700 });
-const stat = lstatSync(directory);
-if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
-  throw Error('The chat socket requires a private directory owned by the device user');
-initializeAddresses(join(directory, 'chat-address.key'));
+const keyDirectory = process.env.COCELL_CHAT_SOCKET ? directory : configDir;
+for (const path of new Set([directory, keyDirectory])) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(path);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
+    throw Error('Device chat requires private directories owned by the device user');
+}
+initializeAddresses(join(keyDirectory, 'chat-address.key'));
 
 function events(res: ServerResponse, e: NativeEntry) {
   projectFor(e.target, e.agent, e.cwd);

@@ -4,11 +4,15 @@ import { createConnection, createServer, type Server } from 'node:net';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
-const configDir = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'cocell');
-export const chatSocket = process.env.COCELL_CHAT_SOCKET ?? join(configDir, 'chat.sock');
+const legacyDir = process.env.XDG_CONFIG_HOME && join(process.env.XDG_CONFIG_HOME, 'cocell');
+const home = join(homedir(), '.cocell');
+export const configDir = legacyDir || join(home, 'config');
+export const runDir = legacyDir || join(home, 'run');
+export const lifecycleDir = process.env.COCELL_PROJECT_DIR ?? (legacyDir ? join(legacyDir, 'lifecycle') : join(home, 'data'));
+export const chatSocket = process.env.COCELL_CHAT_SOCKET ?? join(runDir, 'chat.sock');
 if (!isAbsolute(chatSocket)) throw Error('COCELL_CHAT_SOCKET must be an absolute path');
 export const connectorSocket = process.env.COCELL_CHAT_CONNECTOR_SOCKET ?? process.env.COCELL_WEB_SOCKET_PATH ??
-  join(configDir, 'connector.sock');
+  join(runDir, 'connector.sock');
 
 function socketStat(path: string) {
   try {

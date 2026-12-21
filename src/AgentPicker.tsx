@@ -23,20 +23,40 @@ export function agentDevices(projects: Project[]) {
   return [...groups].sort(([a], [b]) => a.localeCompare(b));
 }
 
-export function AgentPicker({ devices, current, switching, error, select, close }: {
+export function AgentPicker({ devices, current, switching, error, select, close, inline = false }: {
   devices: ReturnType<typeof agentDevices>;
   current: string;
   switching: string;
   error: string;
   select: (id: string) => void;
   close: () => void;
+  inline?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const dialog = ref.current!;
+    const dialog = ref.current;
+    if (!dialog) return;
     dialog.showModal();
     return () => dialog.close();
-  }, []);
+  }, [inline]);
+  const rows = (
+    <>
+      {devices.map(([id, online]) => (
+        <button key={id} type="button" className="agent-picker-row row"
+          aria-current={id === current || undefined} disabled={!online || switching === id}
+          onClick={() => select(id)}>
+          <Server />
+          <strong className="grow">{deviceName(id)}</strong>
+          <small>{switching === id ? '正在打开…' : online ? '在线' : '离线'}</small>
+          {id === current && <Check aria-label="当前 Agent" />}
+        </button>
+      ))}
+      {!devices.length && <div className="empty">暂无 Agent</div>}
+      {error && <p role="alert">{error}</p>}
+    </>
+  );
+  if (inline)
+    return <div id="agent-picker" className="agent-picker-inline" role="group" aria-label="Agent 列表">{rows}</div>;
   return (
     <dialog ref={ref} id="agent-picker" className="agent-picker" aria-labelledby="agent-picker-title"
       onCancel={(event) => { event.preventDefault(); close(); }}
@@ -48,18 +68,7 @@ export function AgentPicker({ devices, current, switching, error, select, close 
             <X />
           </button>
         </div>
-        {devices.map(([id, online]) => (
-          <button key={id} type="button" className="agent-picker-row row"
-            aria-current={id === current || undefined} disabled={!online || switching === id}
-            onClick={() => select(id)}>
-            <Server />
-            <strong className="grow">{deviceName(id)}</strong>
-            <small>{switching === id ? '正在打开…' : online ? '在线' : '离线'}</small>
-            {id === current && <Check aria-label="当前 Agent" />}
-          </button>
-        ))}
-        {!devices.length && <div className="empty">暂无 Agent</div>}
-        {error && <p role="alert">{error}</p>}
+        {rows}
       </section>
     </dialog>
   );

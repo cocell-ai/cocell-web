@@ -586,6 +586,7 @@ function App() {
   const [switching, setSwitching] = useState('');
   const [switchError, setSwitchError] = useState('');
   const agentLookup = useRef<AbortController>(undefined);
+  const agentTrigger = useRef<HTMLButtonElement>(null);
   const shell = useMobileViewport(!!home);
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width:760px)').matches);
   useEffect(() => {
@@ -598,7 +599,9 @@ function App() {
   useEffect(() => {
     if (!drawer && !navigation) return;
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        if (navigation === 'devices' && !narrow) agentTrigger.current?.focus();
+        if (navigation === 'devices') cancelAgentLookup();
         showDrawer(false);
         setNavigation(undefined);
       }
@@ -611,7 +614,7 @@ function App() {
       wide.removeEventListener('change', close);
       window.removeEventListener('keydown', escape);
     };
-  }, [drawer, navigation]);
+  }, [drawer, navigation, narrow]);
   const [collapsed, collapse] = useState(false);
   const [hash, setHash] = useState(location.hash.slice(1));
   const [extra, setExtra] = useState<Entry>();
@@ -949,9 +952,11 @@ function App() {
       close={() => setNavigation(undefined)}
     />
   );
-  const navOpen = drawer || !!navigation;
+  const inlineAgentPicker = navigation === 'devices' && !narrow && hash !== 'devices';
+  const modalOpen = !!navigation && !inlineAgentPicker;
+  const navOpen = drawer || modalOpen;
   const agentPicker = navigation === 'devices' && (
-    <AgentPicker devices={devices} current={device} switching={switching} error={switchError}
+    <AgentPicker inline={inlineAgentPicker} devices={devices} current={device} switching={switching} error={switchError}
       select={(id) => void switchAgent(id)} close={() => showNavigation()} />
   );
   if (hash === 'devices' && home.features.devices)
@@ -979,7 +984,7 @@ function App() {
       {drawer && (
         <button className="shade" aria-label="收起导航" onClick={() => showDrawer(false)} />
       )}
-      <aside inert={!!navigation}>
+      <aside inert={modalOpen}>
         <div className="top">
           <Brand />
           {drawer && (
@@ -989,12 +994,16 @@ function App() {
           )}
         </div>
         {home.features.devices && (
-          <button type="button" className="switch-agent" aria-label="切换 Agent" aria-haspopup="dialog"
-            onClick={() => showNavigation('devices')}>
-            <span className={'dot ' + (all.some((p) => p.online) ? 'live' : '')} />
-            <strong className="grow">{device ? deviceName(device) : '选择 Agent'}</strong>
-            切换 <ArrowLeftRight />
-          </button>
+          <div className="sidebar-agent">
+            <button type="button" ref={agentTrigger} className="switch-agent" aria-label="切换 Agent"
+              aria-expanded={inlineAgentPicker} aria-controls={inlineAgentPicker ? 'agent-picker' : undefined}
+              onClick={() => showNavigation(inlineAgentPicker ? undefined : 'devices')}>
+              <span className={'dot ' + (all.some((p) => p.online) ? 'live' : '')} />
+              <strong className="grow">{device ? deviceName(device) : '选择 Agent'}</strong>
+              切换 <ArrowLeftRight />
+            </button>
+            {inlineAgentPicker && agentPicker}
+          </div>
         )}
         {!device && (
           <p role={error || switchError ? 'alert' : 'status'}>
@@ -1360,7 +1369,7 @@ function App() {
       )}
       {settingsPage}
       {navigationBar}
-      {agentPicker}
+      {!inlineAgentPicker && agentPicker}
     </main>
   );
 }

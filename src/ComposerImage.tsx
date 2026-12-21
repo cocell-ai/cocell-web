@@ -12,17 +12,6 @@ function pastedImages(data: DataTransfer) {
     .filter((f): f is File => !!f);
 }
 
-export async function clipboardImage() {
-  if (!navigator.clipboard?.read)
-    throw Error('浏览器不支持读取剪贴板，请在输入框内直接粘贴或选择图片');
-  const items = await navigator.clipboard.read();
-  const images = items.filter((item) => item.types.some((t) => t.startsWith('image/')));
-  if (!images.length) throw Error('剪贴板里没有图片');
-  if (images.length > 1) throw Error('每条消息只能添加一张图片');
-  const type = images[0].types.find((t) => t.startsWith('image/'))!;
-  return images[0].getType(type);
-}
-
 export function useAttachments(
   enabled: boolean,
   files: boolean,
@@ -84,11 +73,7 @@ export function useAttachments(
         area.current?.focus({ preventScroll: true });
     } catch (e) {
       warn(
-        e instanceof DOMException
-          ? e.name === 'NotAllowedError'
-            ? '无法读取剪贴板，请在输入框内直接粘贴'
-            : '无法读取图片，请换一张重试'
-          : (e as Error).message,
+        e instanceof DOMException ? '无法读取图片，请换一张重试' : (e as Error).message,
       );
     } finally {
       pending.current = false;
@@ -119,7 +104,7 @@ export function useAttachments(
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
   }, [drawer, enabled, sending, image]);
-  return { image, file, reading, notice, area, clear, removeFile, add, addFile, drop };
+  return { image, file, reading, notice, area, clear, removeFile, addFile, drop };
 }
 
 export function ImageDraft({

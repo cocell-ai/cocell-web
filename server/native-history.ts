@@ -38,9 +38,29 @@ function codexMessage(item: ThreadItem): Message[] {
     return text ? [{ kind, text, messageId: id }] : [];
   };
   switch (type) {
-    case 'userMessage':
-      return message('user', (item.content as { type: string; text?: string; name?: string }[])
-        .map((part) => part.type === 'text' ? part.text : part.name || (part.type.toLowerCase().includes('image') ? '[图片]' : '[附件]')).join('\n'));
+    case 'userMessage': {
+      const content = item.content as { type: string; text?: string; name?: string; url?: string }[];
+      const parts: Message[] = [];
+      let text: string[] = [];
+      function flush() {
+        parts.push(...message('user', text.join('\n')));
+        text = [];
+      }
+      for (const part of content) {
+        const image = part.type === 'image' && typeof part.url === 'string' && part.url.length <= 2 * 1024 * 1024
+          ? /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(part.url)
+          : null;
+        if (image) {
+          flush();
+          parts.push({ kind: 'user', text: '[图片]', image: { mimeType: image[1], data: image[2] }, messageId: id });
+        } else {
+          text.push((part.type === 'text' ? part.text : part.name ||
+            (part.type.toLowerCase().includes('image') ? '[图片]' : '[附件]')) ?? '');
+        }
+      }
+      flush();
+      return parts;
+    }
     case 'agentMessage': return message('agent', item.text);
     case 'plan': {
       const text = trimmed(item.text, 120000);

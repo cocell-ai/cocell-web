@@ -1155,7 +1155,7 @@ input {
     display: flex;
   }
   .shell .desktop,
-  .shell aside .switch-agent,
+  .shell aside .sidebar-agent,
   .shell.detail aside,
   .shell:not(.detail) .start,
   .crumbs > span,
@@ -1354,11 +1354,14 @@ input {
   margin: 0 auto;
   max-width: 520px;
 }
+.sidebar-agent {
+  margin-bottom: 18px;
+}
 .switch-agent {
   display: flex;
   align-items: center;
   gap: 9px;
-  margin: 0 0 18px;
+  width: 100%;
   padding: 8px 12px;
   min-height: 38px;
   border-radius: 8px;

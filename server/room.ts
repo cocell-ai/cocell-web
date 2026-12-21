@@ -7,6 +7,7 @@ import {
   type ClientConnection,
   type InitializeResponse,
   type NewSessionRequest,
+  type PromptResponse,
   type SessionUpdate,
   type SessionConfigOption,
   type ElicitationSchema,
@@ -636,21 +637,16 @@ export class Room {
     this.turn = randomUUID();
     change(this.entry, this.entry.title, true);
     this.apply({ type: 'start' });
-    this.update({
-      sessionUpdate: 'user_message_chunk',
-      content: {
-        type: 'text',
-        text: (image ? '[图片] ' : '') + (file ? '[文件 ' + file.name + '] ' : '') + text,
-      },
-    });
+    const imagePart = image ? { type: 'image' as const, data: image.split(',')[1], mimeType: 'image/jpeg' } : undefined;
+    if (imagePart) this.update({ sessionUpdate: 'user_message_chunk', content: imagePart });
+    const caption = (file ? '[文件 ' + file.name + '] ' : '') + text;
+    if (caption) this.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: caption } });
     let completed = false;
     void this.conn.agent
-      .request('session/prompt', {
+      .request<PromptResponse>('session/prompt', {
         sessionId: this.entry.sid,
         prompt: [
-          ...(image
-            ? [{ type: 'image' as const, data: image.split(',')[1], mimeType: 'image/jpeg' }]
-            : []),
+          ...(imagePart ? [imagePart] : []),
           ...(file
             ? [
                 {

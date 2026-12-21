@@ -125,6 +125,21 @@
   font-size: 16px;
   margin: 0;
 }
+.agent-picker-inline {
+  margin-top: 6px;
+  max-height: min(32dvh, 260px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.agent-picker-inline .agent-picker-row {
+  border-radius: 0;
+  min-height: 38px;
+}
+.agent-picker-inline [role="alert"] {
+  padding: 8px 10px;
+}
 .agent-picker-row {
   display: flex;
   width: 100%;

@@ -193,6 +193,7 @@ strong {
   --visible-height: var(--mobile-viewport-height, 100dvh);
   height: var(--visible-height);
   display: flex;
+  position: relative;
 }
 aside,
 .chat,
@@ -246,7 +247,7 @@ aside {
   margin-left: auto;
   width: 15px;
 }
-nav {
+aside nav {
   gap: 4px;
   padding: 4px;
   background: #f4f7ed;
@@ -254,7 +255,7 @@ nav {
   border-radius: 8px;
   margin: 24px 0 8px;
 }
-nav button {
+aside nav button {
   padding: 8px 0;
   flex: 1;
   gap: 5px;
@@ -266,11 +267,11 @@ nav button {
   border: 1px solid transparent;
   white-space: nowrap;
 }
-nav button:not(:disabled):hover {
+aside nav button:not(:disabled):hover {
   color: #657e4c;
   background: #eef3e5;
 }
-nav .chosen {
+aside nav .chosen {
   color: #5c7543;
   background: white;
   border-color: #dce5ce;
@@ -299,7 +300,7 @@ aside button {
   color: #797c70;
 }
 
-nav svg {
+aside nav svg {
   width: 15px;
   height: 15px;
 }
@@ -856,7 +857,6 @@ input {
     transform: rotate(360deg);
   }
 }
-.mobile,
 .collapsed aside {
   display: none;
 }
@@ -1151,11 +1151,11 @@ input {
   }
 }
 @media (max-width: 760px) {
-  .mobile,
   .collapsed:not(.detail) aside {
     display: flex;
   }
-  .desktop,
+  .shell .desktop,
+  .shell aside .switch-agent,
   .shell.detail aside,
   .shell:not(.detail) .start,
   .crumbs > span,
@@ -1170,14 +1170,14 @@ input {
   .shell.detail.drawer aside {
     display: flex;
     position: absolute;
-    inset: 0 auto 0 0;
+    inset: 0 auto var(--mobile-nav-height) 0;
     width: min(88vw, 246px);
     z-index: 3;
   }
   .shade,
   .shade:not(:disabled):hover {
     position: absolute;
-    inset: 0;
+    inset: 0 0 var(--mobile-nav-height);
     background: #26301950;
     z-index: 2;
     border-radius: 0;
@@ -1341,6 +1341,9 @@ input {
 .shell[data-composer-keyboard] .chat > footer {
   padding-block: 4px;
 }
+.shell[data-composer-keyboard] .compose textarea {
+  max-height: min(88px, calc(var(--visible-height) * 0.2));
+}
 .agent-home {
   height: var(--mobile-viewport-height, 100dvh);
   overflow: auto;
@@ -1358,7 +1361,6 @@ input {
   margin: 0 0 18px;
 }
 .device-picker .between button,
-.picker-logout,
 .device-picker summary {
   color: var(--muted);
   font-size: 13px;
@@ -1421,9 +1423,6 @@ input {
   color: var(--muted);
   font-size: 12px;
 }
-.picker-logout {
-  margin: 28px auto 0;
-}
 .switch-agent {
   margin: 0 0 18px;
   padding: 8px 12px;
@@ -1460,6 +1459,7 @@ input {
 .chat .transcript .acp-mark {
   display: flex;
   align-items: center;
+  gap: 8px;
   font-weight: 600;
   margin: 27px 0 17px;
   line-height: normal;
@@ -1483,6 +1483,7 @@ input {
     margin-top: 24px;
   }
   .chat .transcript .acp-mark {
+    gap: 6px;
     margin: 16px 0 8px;
   }
 }

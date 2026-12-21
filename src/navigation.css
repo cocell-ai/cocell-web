@@ -1,0 +1,144 @@
+.mobile-controls {
+  display: none;
+}
+.app-settings {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: auto;
+  background: var(--paper);
+  padding: max(16px, env(safe-area-inset-top)) 16px 16px;
+}
+.agent-home > .app-settings {
+  position: fixed;
+}
+.app-settings-card {
+  width: min(100%, 520px);
+  margin: 0 auto;
+}
+.app-settings-card > .between {
+  margin-bottom: 16px;
+}
+.app-settings-card h1 {
+  font-size: 22px;
+}
+.app-settings-card .row {
+  display: flex;
+  justify-content: flex-start;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+}
+.app-settings-card .row + .row {
+  margin-top: 8px;
+}
+@media (max-width: 760px) {
+  .shell,
+  .agent-home {
+    --mobile-nav-height: calc(46px + env(safe-area-inset-bottom));
+    padding-bottom: var(--mobile-nav-height);
+  }
+  .agent-home {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding-inline: 0;
+    padding-top: 0;
+    overflow: hidden;
+  }
+  .agent-home > .picker-inner {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: max(26px, env(safe-area-inset-top)) 20px 22px;
+  }
+  .shell > .chat > footer {
+    padding-bottom: 8px;
+  }
+  .shell[data-composer-keyboard] {
+    --mobile-nav-height: 0px;
+  }
+  .shell[data-composer-keyboard] .mobile-controls {
+    display: none;
+  }
+  .shell aside .bottom {
+    padding-bottom: 12px;
+  }
+  .app-settings,
+  .agent-home > .app-settings {
+    position: absolute;
+    inset: 0 0 var(--mobile-nav-height);
+  }
+  .mobile-controls {
+    display: block;
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 7;
+    height: var(--mobile-nav-height);
+  }
+  .mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+    height: 100%;
+    padding: 1px 8px env(safe-area-inset-bottom);
+    border-top: 1px solid var(--line);
+    background: var(--paper);
+  }
+  .mobile-nav button {
+    min-width: 0;
+    min-height: 44px;
+    padding: 4px 8px;
+    color: var(--muted);
+    touch-action: pan-y;
+  }
+  .mobile-nav button svg {
+    width: 20px;
+    height: 20px;
+  }
+  .mobile-device-current strong {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-nav button[aria-pressed='true'],
+  .mobile-nav button[aria-expanded='true'] {
+    color: var(--accent);
+    background: var(--tint);
+  }
+  .mobile-device-backdrop {
+    position: fixed;
+    inset: var(--mobile-viewport-top, 0px) 0 var(--mobile-nav-height);
+    border-radius: 0;
+  }
+  .mobile-device-backdrop:not(:disabled):hover {
+    background: transparent;
+  }
+  .mobile-device-picker {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    align-items: center;
+    position: absolute;
+    inset: auto 8px calc(100% + 8px);
+    max-width: 400px;
+    margin-inline: auto;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--paper);
+    box-shadow: 0 4px 16px #2532201a;
+    touch-action: pan-y;
+  }
+  .mobile-device-current {
+    min-width: 0;
+    min-height: 48px;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 8px;
+  }
+  .mobile-device-current small {
+    font-size: 11px;
+  }
+}

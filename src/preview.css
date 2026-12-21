@@ -73,6 +73,24 @@
   display: grid;
   place-items: center;
 }
+.preview .preview-dismiss {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  min-height: 44px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.preview .preview-dismiss:hover {
+  background: var(--bg);
+}
+.preview .preview-dismiss svg {
+  width: 16px;
+  height: 16px;
+}
 .filebar {
   gap: 2px;
   padding: 10px 18px;

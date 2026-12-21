@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { ChevronRight, LogOut, RefreshCw, Server, Settings2 } from 'lucide-react';
+import { ChevronRight, RefreshCw, Server, Settings2 } from 'lucide-react';
 import type { Project } from '../shared.ts';
 
 export const deviceOf = (target: string) => target.split('/')[0];
@@ -19,13 +19,13 @@ export function AgentPicker({
   projects,
   refreshing,
   refresh,
-  logout,
+  settings,
   warning,
 }: {
   projects: Project[];
   refreshing: boolean;
   refresh: () => void;
-  logout: () => void;
+  settings: () => void;
   warning: string;
 }) {
   const groups = new Map<string, Project[]>();
@@ -90,14 +90,10 @@ export function AgentPicker({
           {offline}
         </details>
       )}
-      <a className="picker-manage" href="#devices">
+      <button className="picker-manage" onClick={settings}>
         <Settings2 />
-        设备管理
+        设置
         <ChevronRight />
-      </a>
-      <button className="picker-logout" onClick={logout}>
-        <LogOut />
-        退出登录
       </button>
     </section>
   );

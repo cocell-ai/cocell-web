@@ -359,9 +359,115 @@
   }
 }
 
-/* Keep the compact CoCell form styling local to the Web transcript. */
+/* The Web transcript uses the legacy CoCell proportions for activity and form controls. */
+.chat .transcript .acp-turn-activity {
+  min-width: 0;
+  border: 1px solid #e4e7dc;
+  border-radius: 10px;
+  background: #fafbf6;
+}
+.chat .transcript .acp-turn-activity:has(> summary > [data-failed]) {
+  border-color: #e5c8be;
+}
+.chat .transcript .acp-turn-activity > summary {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  gap: 8px;
+  border-radius: 9px;
+}
+.chat .transcript .acp-turn-activity > summary:hover {
+  background: #f1f3eb;
+}
+.chat .transcript .acp-turn-activity > summary > span:first-of-type {
+  flex: 1;
+  color: #5e6852;
+  font-weight: 550;
+}
+.chat .transcript .acp-turn-activity > summary > svg {
+  order: 1;
+  color: #859270;
+}
+.chat .transcript .acp-turn-status {
+  margin-inline-start: 0;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.chat .transcript .acp-turn-steps {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 8px;
+  border-top: 1px solid #e4e7dc;
+}
+.chat .transcript .acp-turn-steps > :is(.acp-tool, .acp-child) {
+  border-color: #e4e7dc;
+  border-radius: 8px;
+  background: #fff;
+}
+.chat .transcript .acp-compaction > summary > svg {
+  margin: 0;
+}
+.chat .transcript .acp-thought {
+  padding: 0 0 0 10px;
+  border: 0;
+  border-left: 2px solid #e0e5d7;
+  border-radius: 0;
+}
+.chat .transcript .acp-thought > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 7px;
+  min-height: 36px;
+  padding: 6px 0;
+}
+.chat .transcript .acp-thought .acp-preview {
+  display: -webkit-box;
+  grid-column: 2;
+  margin: 0;
+  color: #727e64;
+  line-height: 1.65;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.chat .transcript .acp-thought[open] > summary .acp-preview {
+  display: none;
+}
+
+@media (min-width: 761px) {
+  .chat .transcript .acp-message {
+    line-height: 1.95;
+  }
+}
+
 .chat .transcript .acp-question {
   font-size: inherit;
+}
+.chat .transcript .acp-answer {
+  padding: 0;
+}
+.chat .transcript .acp-answer > summary {
+  min-height: 38px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 10px;
+}
+.chat .transcript .acp-answer > summary:hover {
+  background: #f1f3eb;
+}
+.chat .transcript .acp-answer > div {
+  margin: 0;
+  padding: 4px 14px;
+}
+.chat .transcript .acp-answer > summary + div {
+  border-top: 1px solid #e4e7dc;
+  padding-top: 8px;
+}
+.chat .transcript .acp-answer > div:last-child {
+  padding-bottom: 10px;
 }
 .chat .acp-question .acp-prompt,
 .chat .acp-question legend {
@@ -381,8 +487,12 @@
   margin-top: 0;
 }
 .chat .acp-question .acp-choice {
-  padding: 3.5px 0;
+  padding: 5px 8px;
   margin: 0;
+  border-radius: 6px;
+}
+.chat .acp-question .acp-choice:has(input:checked) {
+  background: var(--tint);
 }
 .chat .acp-question .acp-choice input {
   margin-top: 2px;
@@ -411,6 +521,12 @@
 }
 
 @media (max-width: 760px), (pointer: coarse) {
+  .chat .transcript .acp-thought > summary {
+    min-height: 44px;
+  }
+  .chat .transcript .acp-answer > summary {
+    min-height: 44px;
+  }
   .chat .acp-question fieldset :is(textarea, select, input:not([type='radio'], [type='checkbox'])) {
     font-size: 16px;
   }

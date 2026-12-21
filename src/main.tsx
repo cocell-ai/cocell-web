@@ -1,7 +1,7 @@
 import { openService } from './service';
 import { HistorySync, agentLabel as label } from './HistorySync';
 import { DevicePairing, Devices, NewProject } from './Devices';
-import { AgentPicker, deviceHref, deviceName, deviceOf, route } from './AgentPicker';
+import { AgentPicker, agentDevices, deviceHref, deviceName, deviceOf, route } from './AgentPicker';
 import { AppSettings, MobileNavigation, type NavigationPanel } from './Navigation';
 import { useMobileViewport } from './useMobileViewport';
 import { localService } from '../shared.ts';
@@ -48,6 +48,9 @@ type Home = RecentPage & {
 };
 const name = (t: string) => t.split('/')[1];
 const followDistance = 90;
+const sessionHash = (entry: Entry) => entry.id;
+const matchesSession = (entry: Entry | undefined, hash: string) =>
+  entry?.id === hash;
 function date(ts: number) {
   if (!ts) return '';
   const d = new Date(ts);
@@ -580,14 +583,14 @@ function App() {
   const [pending, setPending] = useState('');
   const [notice, setNotice] = useState('');
   const [navigation, setNavigation] = useState<NavigationPanel>();
+  const [switching, setSwitching] = useState('');
+  const [switchError, setSwitchError] = useState('');
+  const agentLookup = useRef<AbortController>(undefined);
   const shell = useMobileViewport(!!home);
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width:760px)').matches);
   useEffect(() => {
     const media = matchMedia('(max-width:760px)');
-    const update = () => {
-      setNarrow(media.matches);
-      if (!media.matches) setNavigation((panel) => panel === 'devices' ? undefined : panel);
-    };
+    const update = () => setNarrow(media.matches);
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, []);
@@ -618,12 +621,79 @@ function App() {
   const generation = useRef(0);
   const page = route(hash);
   const entry =
-    home?.sessions.find((s) => s.id === page.session) ||
-    (home?.selected?.id === page.session ? home.selected : undefined) ||
-    (extra?.id === page.session ? extra : undefined);
+    home?.sessions.find((s) => matchesSession(s, page.session)) ||
+    (matchesSession(home?.selected, page.session) ? home?.selected : undefined) ||
+    (matchesSession(extra, page.session) ? extra : undefined);
   const device = home?.features?.devices === false ? 'local' : entry ? deviceOf(entry.target) : page.device;
   const activeDevice = useRef('');
   activeDevice.current = device;
+  const devices = home?.features.devices ? agentDevices(home.projects) : [];
+  let lastDevice: string | null = null;
+  try { lastDevice = localStorage.getItem('cocell.last-device'); } catch {}
+  const initialDevice = devices.find(([id, online]) => online && id === lastDevice)?.[0]
+    ?? devices.find(([, online]) => online)?.[0];
+
+  function cancelAgentLookup() {
+    agentLookup.current?.abort();
+    agentLookup.current = undefined;
+    setSwitching('');
+  }
+
+  async function switchAgent(id: string, replace = false) {
+    cancelAgentLookup();
+    setSwitchError('');
+    const controller = new AbortController();
+    agentLookup.current = controller;
+    setSwitching(id);
+    const source = location.hash;
+    try {
+      const params = new URLSearchParams({ device: id, sort: 'updated', limit: '1' });
+      const result = await api<Home>('home?' + params, undefined,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
+      if (controller.signal.aborted || location.hash !== source) return;
+      if (result.login) {
+        setHome(null);
+        return;
+      }
+      if (result.recentError || !agentDevices(result.projects).some(([device, online]) => device === id && online))
+        throw Error('无法读取该 Agent 的近期对话，请重试');
+      const latest = result.sessions[0];
+      const address = latest?.id ?? deviceHref(id).slice(1) + '/new';
+      pick('');
+      choose('');
+      search('');
+      setTab('recent');
+      setProjectTab('active');
+      collapse(false);
+      limit.current = 100;
+      setExtra(latest);
+      setNavigation(undefined);
+      showDrawer(false);
+      if (replace) {
+        history.replaceState(history.state, '', '#' + address);
+        window.dispatchEvent(new Event('hashchange'));
+      } else if (location.hash !== '#' + address) location.hash = address;
+    } catch (error) {
+      if (!controller.signal.aborted && location.hash === source)
+        setSwitchError((error as Error).message);
+    } finally {
+      if (agentLookup.current === controller) {
+        agentLookup.current = undefined;
+        setSwitching('');
+      }
+    }
+  }
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (!hash && !params.has('pair') && !params.has('file') && initialDevice)
+      void switchAgent(initialDevice, true);
+  }, [hash, initialDevice]);
+  useEffect(() => {
+    if (device && device !== 'local') {
+      try { localStorage.setItem('cocell.last-device', device); } catch {}
+    }
+  }, [device]);
   useEffect(() => {
     document.title = device ? deviceName(device) + ' · CoCell' : 'CoCell';
   }, [device]);
@@ -650,6 +720,7 @@ function App() {
   };
   useEffect(() => {
     const logout = () => {
+      cancelAgentLookup();
       showDrawer(false);
       setNavigation(undefined);
       generation.current++;
@@ -660,7 +731,8 @@ function App() {
     };
     const nav = () => {
       showDrawer(false);
-      setNavigation((panel) => panel === 'settings' ? undefined : panel);
+      cancelAgentLookup();
+      setNavigation(undefined);
       const nextHash = location.hash.slice(1);
       const next = route(nextHash);
       setHash(nextHash);
@@ -746,7 +818,13 @@ function App() {
   if (!home)
     return (
       <main className="login">
-        {error ? <button onClick={load}>加载失败，重试</button> : <LoaderCircle className="spin" />}
+        {error && page.session ? (
+          <div>
+            <p role="alert">{error}</p>
+            <button onClick={load}>重试</button>
+            <a href="/">返回对话</a>
+          </div>
+        ) : error ? <button onClick={load}>加载失败，重试</button> : <LoaderCircle className="spin" />}
       </main>
     );
   const params = new URLSearchParams(location.search);
@@ -839,26 +917,24 @@ function App() {
       await api('logout', {});
       window.dispatchEvent(new Event('signedout'));
     });
-  const devices = home.features.devices
-    ? [...new Set(home.projects.filter((p) => p.agents.length).map((p) => deviceOf(p.target)))].sort()
-    : ['local'];
   const showNavigation = (panel?: NavigationPanel) => {
     showDrawer(false);
+    if (panel !== 'devices') cancelAgentLookup();
+    setSwitchError('');
     setNavigation(panel);
   };
   const navigationBar = (
     <MobileNavigation
       device={device}
-      devices={devices}
+      canSwitch={home.features.devices}
       conversationsOpen={!!device && (drawer || (!entry && !showNew && tab === 'recent'))}
       panel={navigation}
       showPanel={showNavigation}
-      selectDevice={(id) => { location.hash = deviceHref(id); }}
       conversations={() => {
         setNavigation(undefined);
         setTab('recent');
         search('');
-        if (!device && devices.length) location.hash = deviceHref(devices[0]);
+        if (!device && initialDevice) void switchAgent(initialDevice, true);
         else if (entry || showNew) showDrawer(!drawer);
       }}
     />
@@ -874,32 +950,20 @@ function App() {
     />
   );
   const navOpen = drawer || !!navigation;
-  if (!device)
+  const agentPicker = navigation === 'devices' && (
+    <AgentPicker devices={devices} current={device} switching={switching} error={switchError}
+      select={(id) => void switchAgent(id)} close={() => showNavigation()} />
+  );
+  if (hash === 'devices' && home.features.devices)
     return (
       <main ref={shell} className="agent-home">
         <div className="picker-inner" inert={!!navigation}>
           <Brand />
-          {hash === 'devices' ? (
-            <Devices projects={home.projects} refresh={refresh} />
-          ) : (
-            <AgentPicker
-              projects={home.projects}
-              refreshing={pending === 'refresh'}
-              refresh={refresh}
-              settings={() => showNavigation('settings')}
-              warning={
-                error ||
-                (home.discoveryError
-                  ? '连接中断，正在显示已保存的项目'
-                  : page.session
-                    ? '未找到此对话'
-                    : '')
-              }
-            />
-          )}
+          <Devices projects={home.projects} refresh={refresh} />
         </div>
         {settingsPage}
         {navigationBar}
+        {agentPicker}
       </main>
     );
   return (
@@ -924,12 +988,20 @@ function App() {
             </button>
           )}
         </div>
-        {home.features.devices && <a className="switch-agent" href="#" aria-label="切换 Agent">
-          <span className={'dot ' + (all.some((p) => p.online) ? 'live' : '')} />
-          <strong className="grow">{deviceName(device)}</strong>
-          切换 <ArrowLeftRight />
-        </a>}
-        <button className="new new-session" onClick={() => newChat(entry?.target || target)}>
+        {home.features.devices && (
+          <button type="button" className="switch-agent" aria-label="切换 Agent" aria-haspopup="dialog"
+            onClick={() => showNavigation('devices')}>
+            <span className={'dot ' + (all.some((p) => p.online) ? 'live' : '')} />
+            <strong className="grow">{device ? deviceName(device) : '选择 Agent'}</strong>
+            切换 <ArrowLeftRight />
+          </button>
+        )}
+        {!device && (
+          <p role={error || switchError ? 'alert' : 'status'}>
+            {error || switchError || (switching ? '正在打开 Agent…' : '请选择在线 Agent')}
+          </p>
+        )}
+        <button className="new new-session" disabled={!device} onClick={() => newChat(entry?.target || target)}>
           <Plus />
           新对话 <ChevronRight />
         </button>
@@ -1030,10 +1102,10 @@ function App() {
               recent.map((s) => (
                 <a
                   key={s.id}
-                  className={'row ' + (hash === s.id ? 'current' : '')}
+                  className={'row ' + (matchesSession(s, hash) ? 'current' : '')}
                   onClick={() => showDrawer(false)}
-                  href={'#' + s.id}
-                  aria-current={hash === s.id ? 'page' : undefined}
+                  href={'#' + sessionHash(s)}
+                  aria-current={matchesSession(s, hash) ? 'page' : undefined}
                   title={[s.title || '新对话', name(s.target), label(s.agent), date(recentSort === 'created' ? s.created ?? s.updated : s.updated)]
                     .filter(Boolean)
                     .join(' · ')}
@@ -1161,11 +1233,12 @@ function App() {
           target={sync.target}
           initialAgent={sync.agent}
           close={() => setSync(undefined)}
-          open={async (id) => {
-            const opened = await api<Entry>('open', { id });
+          open={async (target, agent, sid) => {
+            const opened = await api<Entry>('open', { target, agent, sid });
             setExtra(opened);
-            if (location.hash === '#' + opened.id) void load();
-            else location.hash = opened.id;
+            const address = sessionHash(opened);
+            if (location.hash === '#' + address) void load();
+            else location.hash = address;
           }}
         />
       )}
@@ -1189,7 +1262,7 @@ function App() {
               <PanelLeft />
             </button>
             <div className="grow">
-              {deviceName(device)} · 工作区
+              {device ? deviceName(device) + ' · 工作区' : '工作区'}
             </div>
             {project && (
               <Preview key={project.target} target={project.target} capabilities={project.capabilities} />
@@ -1255,7 +1328,7 @@ function App() {
                   drawer={navOpen}
                   created={(e) => {
                     setExtra(e);
-                    location.hash = e.id;
+                    location.hash = sessionHash(e);
                   }}
                 />
               )}
@@ -1274,7 +1347,7 @@ function App() {
               {sessions
                 .filter((s) => s.target === project?.target && s.agent === selected)
                 .map((s) => (
-                  <a className="row" href={'#' + s.id} key={s.id}>
+                  <a className="row" href={'#' + sessionHash(s)} key={s.id}>
                     <div className="grow">
                       <strong>{s.title || '新对话'}</strong>
                     </div>
@@ -1287,6 +1360,7 @@ function App() {
       )}
       {settingsPage}
       {navigationBar}
+      {agentPicker}
     </main>
   );
 }

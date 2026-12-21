@@ -1,5 +1,5 @@
-import type { ReactElement } from 'react';
-import { ChevronRight, RefreshCw, Server, Settings2 } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Check, Server, X } from 'lucide-react';
 import type { Project } from '../shared.ts';
 
 export const deviceOf = (target: string) => target.split('/')[0];
@@ -10,91 +10,57 @@ export const deviceName = (id: string) =>
 export function route(hash: string) {
   if (hash === 'devices') return { device: '', create: false, session: '' };
   const match = /^agent\/([\w.-]+)(\/new)?$/.exec(hash);
-  if (match)
-    return { device: match[1], create: !!match[2], session: '' };
+  if (match) return { device: match[1], create: !!match[2], session: '' };
   return { device: '', create: false, session: hash === 'new' ? '' : hash };
 }
 
-export function AgentPicker({
-  projects,
-  refreshing,
-  refresh,
-  settings,
-  warning,
-}: {
-  projects: Project[];
-  refreshing: boolean;
-  refresh: () => void;
-  settings: () => void;
-  warning: string;
-}) {
-  const groups = new Map<string, Project[]>();
+export function agentDevices(projects: Project[]) {
+  const groups = new Map<string, boolean>();
   for (const project of projects) {
-    if (!project.agents.length) continue;
     const id = deviceOf(project.target);
-    if (!groups.has(id)) groups.set(id, []);
-    groups.get(id)!.push(project);
+    groups.set(id, !!groups.get(id) || !!(project.connected && project.agents.length));
   }
-  const online: ReactElement[] = [],
-    offline: ReactElement[] = [];
-  for (const [id, items] of groups) {
-    const count = items.filter((p) => p.online).length;
-    const title = deviceName(id);
-    const visible = items.filter((p) => p.status !== 'archived');
-    const summary = visible
-      .slice(0, 3)
-      .map((p) => p.target)
-      .join(' · ');
-    (count ? online : offline).push(
-      <a key={id} href={deviceHref(id)} className="device-card">
-        <span className="device-mark" aria-hidden="true">
-          {title.slice(0, 2).toUpperCase()}
-        </span>
-        <div className="grow">
-          <strong>{title}</strong>
-          <small>
-            {visible.length} 个项目{summary && ' · ' + summary}
-            {visible.length > 3 && ' …'}
-            {items.some((p) => p.status === 'archived') &&
-              ' · 已归档 ' + items.filter((p) => p.status === 'archived').length}
-          </small>
-        </div>
-        <span className="device-status">
-          <span className={'dot ' + (count ? 'live' : '')} />
-          {count ? '在线' : '离线'}
-        </span>
-        <ChevronRight />
-      </a>,
-    );
-  }
+  return [...groups].sort(([a], [b]) => a.localeCompare(b));
+}
+
+export function AgentPicker({ devices, current, switching, error, select, close }: {
+  devices: ReturnType<typeof agentDevices>;
+  current: string;
+  switching: string;
+  error: string;
+  select: (id: string) => void;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
   return (
-    <section className="device-picker">
-      <div className="between">
-        <h1>选择 Agent</h1>
-        <button onClick={refresh} disabled={refreshing}>
-          <RefreshCw className={refreshing ? 'spin' : ''} />
-          刷新
-        </button>
-      </div>
-      {warning && <p role="alert">{warning}</p>}
-      {online}
-      {!online.length && (
-        <div className="empty">
-          <Server />
-          暂无在线 Agent
+    <dialog ref={ref} id="agent-picker" className="agent-picker" aria-labelledby="agent-picker-title"
+      onCancel={(event) => { event.preventDefault(); close(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
+      <section>
+        <div className="between">
+          <h2 id="agent-picker-title">切换 Agent</h2>
+          <button type="button" className="icon" aria-label="关闭 Agent 列表" onClick={close} autoFocus>
+            <X />
+          </button>
         </div>
-      )}
-      {!!offline.length && (
-        <details open={!online.length || undefined}>
-          <summary>离线 Agent · {offline.length}</summary>
-          {offline}
-        </details>
-      )}
-      <button className="picker-manage" onClick={settings}>
-        <Settings2 />
-        设置
-        <ChevronRight />
-      </button>
-    </section>
+        {devices.map(([id, online]) => (
+          <button key={id} type="button" className="agent-picker-row row"
+            aria-current={id === current || undefined} disabled={!online || switching === id}
+            onClick={() => select(id)}>
+            <Server />
+            <strong className="grow">{deviceName(id)}</strong>
+            <small>{switching === id ? '正在打开…' : online ? '在线' : '离线'}</small>
+            {id === current && <Check aria-label="当前 Agent" />}
+          </button>
+        ))}
+        {!devices.length && <div className="empty">暂无 Agent</div>}
+        {error && <p role="alert">{error}</p>}
+      </section>
+    </dialog>
   );
 }

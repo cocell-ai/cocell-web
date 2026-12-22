@@ -1,11 +1,12 @@
 import { gzipSync } from 'node:zlib';
+import { acceptsGzip } from './response-encoding.ts';
 
 const hashAsset = /^\/assets\/[\w.-]+\.(?:js|css)$/;
 const cacheLimit = 256;
 const compressed = new Map<string, Buffer>();
 
 export function assetEncoding(accept: string | null | undefined, size: number) {
-  if (!accept || !/gzip/i.test(accept) || size <= 1024 || size > 1024 * 1024) return;
+  if (!acceptsGzip(accept) || size <= 1024 || size > 1024 * 1024) return;
   return 'gzip' as const;
 }
 

@@ -227,7 +227,7 @@ export function Composer({
           />
           <div className="grow" />
           {!status && (id || loadDraft) && (
-            <Settings disabled={state.busy || sending} onBusyChange={setChanging} load={settings} />
+            <Settings disabled={state.busy || sending} onBusyChange={setChanging} load={settings} eager={!id} />
           )}
           {state.busy && text && !state.queued && (
             <button

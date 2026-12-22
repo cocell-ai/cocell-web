@@ -24,7 +24,7 @@ export type HistoryPage = {
   sessions: Pick<Entry, 'id' | 'title' | 'updated'>[];
   next?: string | null;
 };
-export type ConversationHistory = { entry: Entry; items: Message[]; next?: string; liveId?: string };
+export type ConversationHistory = { entry: Entry; items: Message[]; next?: string; liveId?: string; start?: number; version?: number };
 export type Recent = Entry & { busy?: boolean; waiting?: boolean };
 export type RecentSort = 'created' | 'updated';
 export type RecentPage = { sessions: Recent[]; more: boolean; selected?: Entry };
@@ -47,6 +47,8 @@ export type State = {
 };
 export type EventData = {
   reset?: boolean;
+  resync?: boolean;
+  version?: number;
   liveId?: string;
   from: number;
   items: Message[];

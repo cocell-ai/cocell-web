@@ -20,15 +20,23 @@ for (const path of new Set([directory, keyDirectory])) {
 }
 initializeAddresses(join(keyDirectory, 'chat-address.key'));
 
-function events(res: ServerResponse, e: NativeEntry) {
+function events(res: ServerResponse, e: NativeEntry, query: URLSearchParams) {
   projectFor(e.target, e.agent, e.cwd);
+  const version = query.get('version');
+  const start = query.get('start');
+  const liveId = query.get('liveId') || '';
+  const position = version === null ? undefined : { liveId, version: Number(version), start: Number(start) };
+  if (position && (!/^\d+$/.test(version!) || !/^\d+$/.test(start || '') || liveId.length > 64 ||
+    !Number.isSafeInteger(position.version) || !Number.isSafeInteger(position.start)))
+    throw new Problem('无效的对话订阅位置');
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+  res.write('event: ping\ndata: 1\n\n');
   function push(data: EventData) {
     if (res.writableLength > 4 * 1024 * 1024) return res.destroy();
     res.write('data: ' + JSON.stringify(data) + '\n\n');
   }
   const heartbeat = setInterval(() => res.write('event: ping\ndata: 1\n\n'), 15000);
-  const unsubscribe = subscribe(e, push);
+  const unsubscribe = subscribe(e, push, position);
   res.once('close', () => {
     unsubscribe();
     clearInterval(heartbeat);
@@ -64,10 +72,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (!e) throw new Problem('找不到对话，请从原生对话列表重新打开', 404);
     if (discoveryError) await refreshProjects();
     if (res.destroyed) return;
-    if (path === '/events') return events(res, e);
+    if (path === '/events') return events(res, e, url.searchParams);
     const cursor = url.searchParams.get('cursor') || undefined;
     if (cursor && cursor.length > 4096) throw new Problem('无效的分页参数');
-    return json(res, await conversation(e, cursor));
+    const version = url.searchParams.get('version');
+    if (version !== null && (!/^\d+$/.test(version) || !Number.isSafeInteger(Number(version))))
+      throw new Problem('无效的对话版本');
+    return json(res, await conversation(e, cursor, url.searchParams.get('window') === '1',
+      version === null ? undefined : Number(version)));
   }
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/new' || path === '/send' ? promptBodyLimit : undefined);

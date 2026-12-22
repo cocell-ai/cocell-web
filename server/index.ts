@@ -4,7 +4,7 @@ import { Socket } from 'node:net';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { pipeline } from 'node:stream/promises';
+import { encodedJSON, streamEvents } from './response-encoding.ts';
 import { projects, refresh, discoveryError } from './catalog.ts';
 import { openDatabase, webLogins } from './storage.ts';
 import { core, localMode, webToken } from './mode.ts';
@@ -21,18 +21,18 @@ const logins = webToken && database ? await webLogins(database, hash('cocell-web
 const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
 // Refresh the browser cookie on page visits. Server-side logins have no time limit.
 const cookieLifetime = 400 * 24 * 60 * 60;
-async function events(res: ServerResponse, device: string, id: string, signal: AbortSignal, login?: string) {
-  const stream = await chatRequest(device, '/events?' + new URLSearchParams({ id }), undefined, signal, 10000);
+async function events(res: ServerResponse, device: string, query: URLSearchParams, signal: AbortSignal, login?: string, acceptEncoding?: string) {
+  const stream = await chatRequest(device, '/events?' + query, undefined, signal, 10000);
   if (stream.statusCode !== 200) {
     stream.resume();
     return json(res, {}, 404);
   }
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+  const authorization = new AbortController();
   const checkLogin = logins && setInterval(async () => {
-    if (logins && (!login || !(await logins.has(login).catch(() => false)))) return res.end();
+    if (logins && (!login || !(await logins.has(login).catch(() => false)))) authorization.abort();
   }, 15000);
   try {
-    await pipeline(stream, res, { signal });
+    await streamEvents(stream, res, AbortSignal.any([signal, authorization.signal]), acceptEncoding);
   } finally {
     clearInterval(checkLogin);
   }
@@ -180,14 +180,19 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
         page.recentError = true;
       }
     } else if (selected) throw new Problem('设备离线，请上线后再打开对话', 503);
-    return json(res, { ...page, projects: catalog, discoveryError,
-      features: { devices: !localMode, login: !localMode } });
+    return encodedJSON(res, { ...page, projects: catalog, discoveryError,
+      features: { devices: !localMode, login: !localMode } }, req.headers['accept-encoding']);
   }
   if (req.method === 'GET' && path === '/api/events') {
     const id = url.searchParams.get('id') || '';
     const device = chatDevice(id);
     if (!allowedDevice(device)) return json(res, {}, 404);
-    return events(res, device, id, caller.signal, session ? digest(session) : undefined);
+    const query = new URLSearchParams({ id });
+    for (const key of ['version', 'start', 'liveId']) {
+      const value = url.searchParams.get(key);
+      if (value !== null) query.set(key, value);
+    }
+    return events(res, device, query, caller.signal, session ? digest(session) : undefined, req.headers['accept-encoding']);
   }
   if (req.method === 'GET' && path === '/api/history') {
     const id = url.searchParams.get('selected') || '';
@@ -196,7 +201,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const query = new URLSearchParams({ selected: id });
     const cursor = url.searchParams.get('cursor');
     if (cursor) query.set('cursor', cursor);
-    return json(res, await chatJSON(device, '/history?' + query, undefined, caller.signal));
+    const version = url.searchParams.get('version');
+    if (version !== null) query.set('version', version);
+    if (url.searchParams.get('window') === '1') query.set('window', '1');
+    return encodedJSON(res, await chatJSON(device, '/history?' + query, undefined, caller.signal), req.headers['accept-encoding']);
   }
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/api/send' || path === '/api/new' ? promptBodyLimit : undefined);

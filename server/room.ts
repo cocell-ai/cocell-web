@@ -20,6 +20,7 @@ import type { ConversationHistory, EventData, Question, Skill } from '../shared.
 import { configuredAgents, discoveryError, executionDevice, executionSocket, projectAt } from './device-catalog.ts';
 import { change, markOpened, remember, visible, type NativeEntry as Entry } from './sessions.ts';
 import { preparePrompt, promptParts, type FirstPrompt, type PromptInput } from './prompt.ts';
+import { transcriptPage, TranscriptVersions } from './transcript-window.ts';
 import { Problem } from './problem.ts';
 
 type Answer = {
@@ -45,23 +46,71 @@ function inactive(e: Entry, error?: string): EventData {
 function publish(id: string, data: EventData) {
   for (const listener of subscribers.get(id) ?? []) listener(data);
 }
-export function subscribe(e: Entry, listener: Listener) {
+type TranscriptPosition = { liveId: string; version: number; start: number };
+
+export function subscribe(e: Entry, listener: Listener, position?: TranscriptPosition) {
   projectFor(e.target, e.agent, e.cwd);
   let listeners = subscribers.get(e.id);
   if (!listeners) subscribers.set(e.id, listeners = new Set());
-  listeners.add(listener);
+  let sentVersion = position?.version ?? -1;
+  const deliver: Listener = (data) => {
+    if (!position) return listener(data);
+    if (data.liveId !== position.liveId || data.version === undefined)
+      return listener({ ...inactive(e, data.state.error), resync: true });
+    if (data.version <= sentVersion) return;
+    sentVersion = data.version;
+    listener(data);
+  };
+  listeners.add(deliver);
   const room = active(e.id);
-  listener(room ? { ...room.snapshot(), reset: true } : inactive(e));
+  if (!position) {
+    listener(room ? { ...room.snapshot(), reset: true } : inactive(e));
+  } else if (!room && !position.liveId) {
+    listener({ ...inactive(e), version: 0 });
+  } else {
+    const from = room?.liveId === position.liveId
+      ? room.versions.from(position.version, room.items.length) : undefined;
+    if (!room || from === undefined || position.start > room.items.length) {
+      listener({ ...inactive(e), resync: true });
+    } else {
+      const start = Math.max(from, position.start);
+      const patch = room.snapshot(start);
+      const budget = transcriptPage(room.items).start;
+      if (start < budget) {
+        listener({ ...inactive(e), resync: true });
+      } else {
+        listener(patch);
+        sentVersion = room.versions.current;
+      }
+    }
+  }
   return () => {
-    listeners.delete(listener);
+    listeners.delete(deliver);
     if (!listeners.size) subscribers.delete(e.id);
   };
 }
-export async function conversation(e: Entry, cursor?: string): Promise<ConversationHistory> {
+export async function conversation(e: Entry, cursor?: string, windowed = false, version?: number): Promise<ConversationHistory> {
   projectFor(e.target, e.agent, e.cwd);
-  if (cursor) throw new Problem('对话分页已更新，请刷新后重试', 409);
-  const room = active(e.id) ?? (e.released ? undefined : await resumeRoom(e));
-  return { entry: visible(room?.entry ?? e), items: [], liveId: room?.liveId };
+  const room = active(e.id) ?? (e.released || cursor ? undefined : await resumeRoom(e));
+  const base = { entry: visible(room?.entry ?? e), liveId: room?.liveId };
+  if (!windowed) {
+    if (cursor) throw new Problem('对话分页已更新，请刷新后重试', 409);
+    return { ...base, items: [] };
+  }
+  let end = room?.items.length ?? 0;
+  if (cursor) {
+    const [liveId, index, extra] = cursor.split('.');
+    end = Number(index);
+    if (!room || liveId !== room.liveId || extra !== undefined || !/^\d+$/.test(index || '') ||
+        !Number.isSafeInteger(end) || end <= 0 || end > room.items.length)
+      throw new Problem('对话分页已更新，请刷新后重试', 409);
+    if (version !== undefined && (room.versions.from(version, room.items.length) ?? -1) < end)
+      throw new Problem('更早的消息正在更新，请重试', 409);
+  }
+  if (!room) return { ...base, items: [], start: 0, version: 0 };
+  const page = transcriptPage(room.items, end);
+  return { ...base, ...page, version: room.versions.current,
+    next: page.start ? room.liveId + '.' + page.start : undefined };
 }
 
 function resumeRoom(entry: Entry, first?: FirstPrompt) {
@@ -471,6 +520,7 @@ export class Room {
     this.emit(from);
   }
   readonly liveId = randomUUID();
+  readonly versions = new TranscriptVersions();
   pending = new Map<string, { q: Question; resolve: (a: Answer) => void }>();
   busy = false;
   image = false;
@@ -707,6 +757,7 @@ export class Room {
   snapshot(from = 0): EventData {
     return {
       from,
+      version: this.versions.current,
       liveId: this.liveId,
       items: this.items.slice(from),
       state: {
@@ -726,6 +777,7 @@ export class Room {
   }
   emit(from = Infinity) {
     this.last = Date.now();
+    this.versions.change(from);
     this.dirty = Math.min(this.dirty, from);
     this.flushTimer ??= setTimeout(() => {
       this.flushTimer = undefined;

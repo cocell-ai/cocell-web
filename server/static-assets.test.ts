@@ -8,6 +8,7 @@ test('assetEncoding picks gzip only for acceptable text payloads', () => {
   assert.equal(assetEncoding(null, 5000), undefined);
   assert.equal(assetEncoding(undefined, 5000), undefined);
   assert.equal(assetEncoding('br', 5000), undefined);
+  assert.equal(assetEncoding('gzip;q=0, *;q=1', 5000), undefined);
   assert.equal(assetEncoding('gzip', 200), undefined);
   assert.equal(assetEncoding('gzip', 2 ** 21), undefined);
 });

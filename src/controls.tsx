@@ -243,10 +243,12 @@ export function Settings({
   load,
   disabled,
   onBusyChange,
+  eager = true,
 }: {
   load: (configId?: string, value?: string) => Promise<SessionConfigOption[]>;
   disabled: boolean;
   onBusyChange?: (busy: boolean) => void;
+  eager?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -284,8 +286,8 @@ export function Settings({
 
   const refresh = useEffectEvent(() => void update());
   useEffect(() => {
-    refresh();
-  }, []);
+    if (eager) refresh();
+  }, [eager]);
 
   function position() {
     const panel = dialog.current;

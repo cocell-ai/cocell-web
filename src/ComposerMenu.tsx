@@ -210,7 +210,7 @@ export function ComposerMenu({
     window.addEventListener('resize', position);
     return () => window.removeEventListener('resize', position);
   }, [p.menu]);
-  const canImage = images && !a.image,
+  const canImage = images && a.images.length < 4,
     canFile = files && !a.file;
   function pickFile() {
     p.close();

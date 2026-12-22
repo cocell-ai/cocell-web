@@ -1,5 +1,5 @@
 import { ComposerMenu, Suggestions, useSkills } from './ComposerMenu';
-import { ImageDraft, useAttachments } from './ComposerImage';
+import { ImageDrafts, useAttachments } from './ComposerImage';
 import { Settings } from './controls';
 import { X, ListPlus, FileText, Sparkles } from 'lucide-react';
 
@@ -68,13 +68,13 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const [changing, setChanging] = useState(false);
   const attachments = useAttachments(!!state.image, !!state.embeddedContext, drawer, sending);
-  const { image, file, reading, notice, area, clear, removeFile } = attachments;
+  const { images, file, reading, notice, area, clear, removeAt, removeFile } = attachments;
   const picker = useSkills(entry, state.skillsVersion, area, draft, setDraft);
   const text = [...picker.selected, draft.trim()].filter(Boolean).join(' ');
-  const hasAttachment = !!(image || file);
+  const hasAttachment = !!(images.length || file);
   const cannotSend =
     (!text && !hasAttachment) ||
-    (!!image && !state.image) ||
+    (!!images.length && !state.image) ||
     (!!file && !state.embeddedContext) ||
     sending ||
     reading ||
@@ -98,7 +98,7 @@ export function Composer({
           target: entry.target,
           agent: entry.agent,
           text,
-          image: image || undefined,
+          images: images.length ? images : undefined,
           file,
           configOptions: initial?.(),
         });
@@ -111,7 +111,7 @@ export function Composer({
       } else if (state.busy) {
         await api('queue', { id, text });
       } else {
-        await api('send', { id, text, image: image || undefined, file });
+        await api('send', { id, text, images: images.length ? images : undefined, file });
       }
       clear();
       removeFile();
@@ -177,7 +177,9 @@ export function Composer({
             )}
           </div>
         )}
-        {image && <ImageDraft image={image} clear={clear} sending={sending} />}
+        {images.length > 0 && (
+          <ImageDrafts images={images} removeAt={removeAt} sending={sending} />
+        )}
         {reading && (
           <div className="image-note" role="status">
             正在读取附件…
@@ -196,7 +198,7 @@ export function Composer({
           value={draft}
           placeholder={
             state.steerTurn ? '输入消息插入当前轮次…' : state.busy ? '输入下一条消息…' :
-              image ? '说说你想了解什么…' : '描述任务或提出问题…'
+              images.length ? '说说你想了解什么…' : '描述任务或提出问题…'
           }
           aria-label="消息"
           onChange={(e) => picker.change(e.target)}

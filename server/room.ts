@@ -1,9 +1,7 @@
-import { openDeviceExec } from '@cocell/cli/api';
-import { Readable, Writable } from 'node:stream';
+import { connectAcp } from './acp-endpoints.ts';
 import { randomUUID } from 'node:crypto';
 import {
   client,
-  ndJsonStream,
   type ClientConnection,
   type InitializeResponse,
   type ListSessionsResponse,
@@ -17,7 +15,7 @@ import {
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
 import type { ConversationHistory, EventData, Question, Skill } from '../shared.ts';
-import { configuredAgents, discoveryError, executionDevice, executionSocket, projectAt } from './device-catalog.ts';
+import { discoveryError, projectAt } from './device-catalog.ts';
 import { change, markOpened, remember, visible, type NativeEntry as Entry } from './sessions.ts';
 import { preparePrompt, promptParts, type FirstPrompt, type PromptInput } from './prompt.ts';
 import { transcriptPage, TranscriptVersions } from './transcript-window.ts';
@@ -37,7 +35,7 @@ export function active(id: string) {
 
 const subscribers = new Map<string, Set<Listener>>();
 function inactive(e: Entry, error?: string): EventData {
-  const init = shared.get(e.agent)?.capabilities?.promptCapabilities;
+  const init = shared.get(e.target + '/' + e.agent)?.capabilities?.promptCapabilities;
   return { reset: true, from: 0, items: [], title: e.title, state: {
     busy: false, questions: [], released: e.released, error,
     image: init?.image, embeddedContext: init?.embeddedContext,
@@ -164,7 +162,7 @@ export async function create(target: string, agent: string, input: PromptInput) 
 
 export async function draft(target: string, agent: string) {
   projectFor(target, agent);
-  const worker = acquire(agent);
+  const worker = acquire(target, agent);
   try {
     const init = await worker.ready;
     const capabilities = init.agentCapabilities;
@@ -195,7 +193,7 @@ export function draftSkills(target: string, agent: string) {
 async function withSessionList<T>(target: string, agent: string,
   run: (list: (cursor?: string) => Promise<ListSessionsResponse>, cwd: string) => Promise<T>) {
   const { cwd } = projectFor(target, agent);
-  const worker = acquire(agent);
+  const worker = acquire(target, agent);
   const options = deadline();
   try {
     const init = await worker.ready;
@@ -263,7 +261,7 @@ export function projectFor(target: string, agent: string, cwd?: string) {
 
 async function start(target: string, agent: string, e?: Entry, first?: FirstPrompt) {
   const project = projectFor(target, agent, e?.cwd);
-  const worker = acquire(agent);
+  const worker = acquire(target, agent);
   const r = new Room(worker);
   try {
     const init = await worker.ready;
@@ -337,8 +335,8 @@ function deadline() {
   return { cancellationSignal: AbortSignal.timeout(30000), stopWaitingOnCancel: true };
 }
 const shared = new Map<string, Worker>();
-function acquire(agent: string) {
-  const key = agent;
+function acquire(target: string, agent: string) {
+  const key = target + '/' + agent;
   let worker = shared.get(key);
   if (worker) shared.delete(key);
   else {
@@ -347,27 +345,13 @@ function acquire(agent: string) {
       if (!idle) throw new Problem('连接数已达上限，请稍后再试');
       idle.close();
     }
-    worker = new Worker(agent);
+    worker = new Worker(target, agent, key);
   }
   shared.set(key, worker);
   worker.inFlight++;
   return worker;
 }
 
-let initializedAgents = new Set<string>();
-export function warmWorkers() {
-  if (discoveryError) return;
-  const agents = new Set(configuredAgents());
-  for (const agent of agents) {
-    if ((agent !== 'codex-acp' && agent !== 'shared-codex-acp') || initializedAgents.has(agent) || shared.has(agent)) continue;
-    try { acquire(agent).inFlight--; }
-    catch { console.warn('ACP initialization unavailable', agent); }
-  }
-  initializedAgents = agents;
-  for (const worker of shared.values()) {
-    if (!agents.has(worker.key) && worker.idle) worker.close();
-  }
-}
 export function reconcileWorkers() {
   if (discoveryError) return;
   for (const room of rooms.values()) {
@@ -376,6 +360,10 @@ export function reconcileWorkers() {
     if (!project?.online || project.cwd !== cwd || !project.agents.includes(agent))
       room.close('项目已变更或离线，请重新打开对话');
   }
+  for (const worker of shared.values()) {
+    const project = projectAt(worker.target);
+    if (worker.idle && (!project?.online || !project.agents.includes(worker.agent))) worker.close();
+  }
 }
 
 export function closeWorkers() {
@@ -383,7 +371,6 @@ export function closeWorkers() {
 }
 class Worker {
   conn: ClientConnection;
-  execution: ReturnType<typeof openDeviceExec>;
   ready: Promise<InitializeResponse>;
   capabilities?: InitializeResponse['agentCapabilities'];
   sessions = new Map<string, Room>();
@@ -395,19 +382,14 @@ class Worker {
   // Some agents publish their commands before session/new returns its session ID.
   private earlyCommands = new Map<string, SessionUpdate>();
   closed = false;
-  key: string;
-  constructor(agent: string) {
-    this.key = agent;
-    const execution = openDeviceExec(executionDevice, agent, [], undefined, executionSocket);
-    this.execution = execution;
-    execution.stderr.resume();
-    execution.stdin.on('error', () => {});
-    const closed = () => this.close('Agent 连接中断，请重新打开对话');
-    void execution.done.then(closed, closed);
-    const stream = ndJsonStream(
-      Writable.toWeb(execution.stdin),
-      Readable.toWeb(execution.stdout) as ReadableStream<Uint8Array>,
-    );
+  readonly target: string;
+  readonly agent: string;
+  readonly key: string;
+  constructor(target: string, agent: string, key: string) {
+    this.target = target;
+    this.agent = agent;
+    this.key = key;
+    const stream = connectAcp(target, agent);
     this.conn = client()
       .onNotification('session/update', ({ params }) => {
         const room = this.sessions.get(params.sessionId);
@@ -503,7 +485,6 @@ class Worker {
     for (const r of this.sessions.values()) r.close(reason);
     this.sessions.clear();
     this.conn.close();
-    this.execution.close();
   }
 }
 function supportsConfigValue(option: SessionConfigOption | undefined, value: string):

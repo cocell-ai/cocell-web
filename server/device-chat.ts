@@ -1,12 +1,14 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { chatSocket, configDir, listenChatSocket } from './chat-socket.ts';
 import { input, json, promptBodyLimit } from './chat-http.ts';
-import { discoveryError, recentProjects, refreshProjects } from './device-catalog.ts';
+import { agentProjects, discoveryError, recentProjects, refreshProjects } from './device-catalog.ts';
 import { chatSocketLockName, closeRecents, entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
 import { active, closeWorkers, conversation, create, draft, draftSkills, history, importConversation, projectFor,
-  reconcileWorkers, send, subscribe, warmWorkers } from './room.ts';
+  reconcileWorkers, send, subscribe } from './room.ts';
 import { Problem } from './problem.ts';
 import type { EventData } from '../shared.ts';
 
@@ -46,6 +48,11 @@ function events(res: ServerResponse, e: NativeEntry, query: URLSearchParams) {
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url!, 'http://device');
   const path = url.pathname;
+  if (req.method === 'GET' && path === '/agent-projects') {
+    if (discoveryError) await refreshProjects();
+    if (discoveryError) throw new Problem('设备项目目录暂时不可用', 503);
+    return json(res, { projects: agentProjects() });
+  }
   if (req.method === 'GET' && path === '/recent') {
     const device = url.searchParams.get('device') || '';
     if (!/^[\w.-]{1,64}$/.test(device)) throw new Problem('无效的设备');
@@ -131,28 +138,57 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   json(res, {});
 }
 
-const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  void handle(req, res).catch((error) => {
-    if (res.destroyed) return;
-    if (res.headersSent) return res.destroy();
-    json(res, { error: error instanceof Problem ? error.message : '设备对话服务暂时不可用' },
-      error instanceof Problem ? error.status : 500);
+function createChatServer(authorize?: (req: IncomingMessage) => boolean) {
+  return createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (authorize && !authorize(req)) {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      return json(res, { error: '设备对话服务需要认证' }, 401);
+    }
+    void handle(req, res).catch((error) => {
+      if (res.destroyed) return;
+      if (res.headersSent) return res.destroy();
+      json(res, { error: error instanceof Problem ? error.message : '设备对话服务暂时不可用' },
+        error instanceof Problem ? error.status : 500);
+    });
   });
-});
+}
+
+const httpPort = process.env.COCELL_CHAT_HTTP_PORT;
+const httpToken = process.env.COCELL_CHAT_HTTP_TOKEN;
+if ((httpPort !== undefined || httpToken !== undefined) &&
+    (!/^[0-9]{1,5}$/.test(httpPort ?? '') || Number(httpPort) < 1 || Number(httpPort) > 65535 ||
+      !/^[\x21-\x7e]{16,}$/.test(httpToken ?? '')))
+  throw Error('Set COCELL_CHAT_HTTP_PORT and COCELL_CHAT_HTTP_TOKEN together to enable the loopback listener');
+
+const server = createChatServer();
+const digest = (value: string) => createHash('sha256').update(value).digest();
+const expected = httpToken ? digest('Bearer ' + httpToken) : undefined;
+const network = expected ? createChatServer((req) =>
+  timingSafeEqual(expected, digest(req.headers.authorization ?? ''))) : undefined;
 process.umask(0o077);
 await listenChatSocket(server, chatSocket, chatSocketLockName(join(realpathSync(directory), basename(chatSocket))));
+if (network) {
+  try {
+    network.listen(Number(httpPort), '127.0.0.1');
+    await once(network, 'listening');
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+}
 
 async function refreshWorkers() {
   await refreshProjects();
   reconcileWorkers();
-  warmWorkers();
 }
 void refreshWorkers();
 const scan = setInterval(() => void refreshWorkers(), 5000);
 function stop() {
   clearInterval(scan);
   closeWorkers();
+  network?.close();
+  network?.closeAllConnections();
   server.close(closeRecents);
   server.closeAllConnections();
 }

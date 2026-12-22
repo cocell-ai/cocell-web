@@ -190,7 +190,7 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
       {items?.length === 0 && <div className="empty">还没有设备</div>}
       {items?.map((d) => {
         const open = expanded === d.id;
-        const count = projects.filter((p) => p.target.split('/')[0] === d.id).length;
+        const count = projects.filter((p) => !p.deviceWorkspace && p.target.split('/')[0] === d.id).length;
         const admin = d.role === 'admin';
         return (
           <div className="device-record" key={d.id}>

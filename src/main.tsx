@@ -1,10 +1,10 @@
 import { openService } from './service';
 import { HistorySync, agentLabel as label } from './HistorySync';
 import { DevicePairing, Devices, NewProject } from './Devices';
-import { AgentPicker, agentDevices, deviceHref, deviceName, deviceOf, route } from './AgentPicker';
+import { AgentPicker, agentDevices, deviceHref, deviceName, deviceOf, projectName, route } from './AgentPicker';
 import { AppSettings, MobileNavigation, type NavigationPanel } from './Navigation';
 import { useMobileViewport } from './useMobileViewport';
-import { localService } from '../shared.ts';
+import { deviceWorkspaceScope, localService } from '../shared.ts';
 import { Composer, FirstMessage } from './Composer';
 import { api } from './api';
 import { X } from 'lucide-react';
@@ -46,7 +46,6 @@ type Home = RecentPage & {
   discoveryError: boolean;
   features: { devices: boolean; login: boolean };
 };
-const name = (t: string) => t.split('/')[1];
 const followDistance = 90;
 const sessionHash = (entry: Entry) => entry.id;
 const matchesSession = (entry: Entry | undefined, hash: string) =>
@@ -527,12 +526,13 @@ function Chat({
         </button>
         <div className="grow crumbs">
           <small>
-            {deviceName(deviceOf(entry.target))} / {name(entry.target)}
+            {deviceName(deviceOf(entry.target))} / {projectName(entry.target)}
           </small>
           <span>/</span>
           <strong>{title || '新对话'}</strong>
         </div>
-        {entry.target && <Preview ref={preview} target={entry.target} capabilities={capabilities} />}
+        {entry.target && !entry.target.endsWith('/' + deviceWorkspaceScope) &&
+          <Preview ref={preview} target={entry.target} capabilities={capabilities} />}
         {state.canRelease && !resuming && !status && (
           <button className="icon" aria-label="释放给原生客户端" title="释放给原生客户端"
             disabled={releasing} onClick={() => void release()}>
@@ -935,7 +935,8 @@ function App() {
     archived: all.filter((p) => p.status === 'archived'),
   };
   const project = all.find((p) => p.target === target) ||
-    projects.find((p) => p.online && p.status === 'active') ||
+    projects.find((p) => !p.deviceWorkspace && p.online && p.status === 'active') ||
+    projects.find((p) => !p.deviceWorkspace && p.online) ||
     projects.find((p) => p.online) ||
     projects[0];
   // Keep a draft on its original project when the catalog refreshes.
@@ -968,7 +969,7 @@ function App() {
   if (home.features.devices && pairingCode !== null) return <DevicePairing code={pairingCode} />;
   const file = params.get('file'),
     fileTarget = params.get('target');
-  if (file && fileTarget)
+  if (file && fileTarget && !fileTarget.endsWith('/' + deviceWorkspaceScope))
     return (
       <div className="preview standalone">
         <Browser
@@ -1013,8 +1014,11 @@ function App() {
     setSync({ target: current, agent: tool });
   }
   const available = !!project?.online && !!selected;
-  const recent = sessions.filter((s) => match(s.title + ' ' + s.target + ' ' + s.agent));
-  const filtered = groups[projectTab].filter((p) => match(p.target));
+  const recent = sessions.filter((s) =>
+    match(s.title + ' ' + deviceOf(s.target) + '/' + projectName(s.target) + ' ' + s.agent));
+  const filtered = groups[projectTab].filter((p) => match(projectName(p.target)) || (!p.deviceWorkspace && match(p.target)));
+  const onlineProjectCount = all.filter((p) => !p.deviceWorkspace && p.online).length;
+  const workspaceOnline = all.some((p) => p.deviceWorkspace && p.online);
   async function projectAction(target: string, action: string) {
     await api('project-status', { target, action });
     // Connector publishes a fresh snapshot on its next scan.
@@ -1212,7 +1216,7 @@ function App() {
         {home.discoveryError && <small className="warn">连接 CoCell 失败</small>}
         {error && !showNew && <p role="alert">{error}</p>}
 
-        {tab === 'projects' && all.some((p) => p.connected && p.managed != null) && (
+        {tab === 'projects' && all.some((p) => !p.deviceWorkspace && p.connected && p.managed != null) && (
           <NewProject
             key={device}
             device={device}
@@ -1249,13 +1253,13 @@ function App() {
                   onClick={() => showDrawer(false)}
                   href={'#' + sessionHash(s)}
                   aria-current={matchesSession(s, hash) ? 'page' : undefined}
-                  title={[s.title || '新对话', name(s.target), label(s.agent), date(recentSort === 'created' ? s.created ?? s.updated : s.updated)]
+                  title={[s.title || '新对话', projectName(s.target), label(s.agent), date(recentSort === 'created' ? s.created ?? s.updated : s.updated)]
                     .filter(Boolean)
                     .join(' · ')}
                 >
                   <MessageSquare />
                   <span className="grow session-title">
-                    {s.title || '新对话'} · {name(s.target)}
+                    {s.title || '新对话'} · {projectName(s.target)}
                     {label(s.agent) !== 'Codex' && ' · ' + label(s.agent)}
                   </span>
                   {s.waiting ? (
@@ -1283,7 +1287,7 @@ function App() {
                 >
                   <span className={'dot ' + (p.online ? 'live' : '')} />
                   <div className="grow">
-                    <strong>{name(p.target)}</strong>
+                    <strong>{projectName(p.target)}</strong>
                     <small>
                       {p.status === 'active'
                         ? p.online
@@ -1299,23 +1303,23 @@ function App() {
                     </small>
                   </div>
                 </button>
-                {(p.status === 'active' || p.status === 'completed') && p.managed != null && p.connected && (
+                {!p.deviceWorkspace && (p.status === 'active' || p.status === 'completed') && p.managed != null && p.connected && (
                   <button
                     className="project-action"
-                    aria-label={'立即归档 ' + name(p.target)}
+                    aria-label={'立即归档 ' + projectName(p.target)}
                     disabled={!!pending}
                     onClick={() => changeStatus(p, true)}
                   >
                     归档
                   </button>
                 )}
-                {p.managed != null && (
+                {!p.deviceWorkspace && p.managed != null && (
                   <button
                     className="project-action"
                     disabled={
                       !!pending || !p.connected || p.status === 'pending' || p.status === 'failed'
                     }
-                    aria-label={(p.status === 'active' ? '标记完成 ' : '恢复 ') + name(p.target)}
+                    aria-label={(p.status === 'active' ? '标记完成 ' : '恢复 ') + projectName(p.target)}
                     onClick={() => changeStatus(p)}
                   >
                     {p.status === 'active'
@@ -1367,7 +1371,7 @@ function App() {
           <span className={'dot ' + (!home.discoveryError ? 'live' : '')} />
           {home.discoveryError
             ? '连接中断'
-            : all.filter((p) => p.online).length + ' 个项目在线'}
+            : onlineProjectCount === 0 && workspaceOnline ? '默认工作目录在线' : onlineProjectCount + ' 个项目在线'}
         </div>
       </aside> : (
         <aside>
@@ -1417,7 +1421,7 @@ function App() {
             <div className="grow">
               {device ? deviceName(device) + ' · 工作区' : '工作区'}
             </div>
-            {project && (
+            {project && !project.deviceWorkspace && (
               <Preview key={project.target} target={project.target} capabilities={project.capabilities} />
             )}
           </header>
@@ -1427,7 +1431,7 @@ function App() {
                 <Mark />
               </div>
               <h1>新对话</h1>
-              <label htmlFor="project">项目</label>
+              <label htmlFor="project">{projects.some((p) => p.deviceWorkspace) ? '工作目录' : '项目'}</label>
               <select
                 id="project"
                 value={project?.target || ''}
@@ -1435,11 +1439,11 @@ function App() {
               >
                 {!project && <option>暂无项目</option>}
                 {project?.status === 'archived' && (
-                  <option value={project.target}>{name(project.target)} · 已归档</option>
+                  <option value={project.target}>{projectName(project.target)} · 已归档</option>
                 )}
                 {projects.map((p) => (
                   <option key={p.target} value={p.target}>
-                    {name(p.target)}
+                    {projectName(p.target)}
                     {p.status === 'completed' && ' · 已完成'}
                     {p.online ? '' : ' · 离线'}
                   </option>
@@ -1487,7 +1491,7 @@ function App() {
               )}
               {error && <p role="alert">{error}</p>}
               <div className="between">
-                <strong>项目对话</strong>
+                <strong>{project?.deviceWorkspace ? '工作目录对话' : '项目对话'}</strong>
                 <button
                   disabled={!available || !!pending}
                   onClick={() => showHistory(project?.target, selected)}

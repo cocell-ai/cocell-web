@@ -1,8 +1,12 @@
 import { useEffect, useRef } from 'react';
 import { Check, Server, X } from 'lucide-react';
-import type { Project } from '../shared.ts';
+import { deviceWorkspaceScope, type Project } from '../shared.ts';
 
 export const deviceOf = (target: string) => target.split('/')[0];
+export function projectName(target: string) {
+  const scope = target.split('/')[1];
+  return scope === deviceWorkspaceScope ? '默认工作目录' : scope;
+}
 export const deviceHref = (id: string) => '#agent/' + encodeURIComponent(id);
 export const deviceName = (id: string) =>
   id.length <= 2 ? id.toUpperCase() : id[0].toUpperCase() + id.slice(1);

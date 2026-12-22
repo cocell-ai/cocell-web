@@ -1,10 +1,11 @@
 import { listDeviceProjects, listProjects, type ProjectInfo } from '@cocell/cli/api';
 import type { Project } from '../shared.ts';
 import { localMode, socketPath } from './mode.ts';
-import { acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
+import { acpDeviceWorkspaces, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
 
 let catalog = new Map<string, ProjectInfo>();
 let projectAgents = new Map<string, string[]>();
+let deviceWorkspaces = new Map<string, string>();
 export let acpDiscoveryError = false;
 export function hasCommand(target: string, command: string) {
   const item = catalog.get(target);
@@ -25,6 +26,7 @@ async function discover() {
     ]);
     catalog = new Map(items.map((item) => [item.device + '/' + item.project, item]));
     projectAgents = acpProjects();
+    deviceWorkspaces = acpDeviceWorkspaces();
     acpDiscoveryError = !routesAvailable;
     discoveryError = false;
   } catch {
@@ -39,13 +41,15 @@ function isReadable(item: ProjectInfo) {
 
 export function projectAt(target: string) {
   const item = catalog.get(target);
-  if (!discoveryError && item) {
-    return { cwd: item.cwd, online: isReadable(item), agents: projectAgents.get(target) ?? [] };
-  }
+  if (discoveryError) return;
+  const agents = projectAgents.get(target) ?? [];
+  if (item) return { cwd: item.cwd, online: isReadable(item), agents };
+  const cwd = deviceWorkspaces.get(target);
+  if (cwd) return { cwd, online: !acpDiscoveryError, agents };
 }
 
 export function projects(): Project[] {
-  return Array.from(catalog, ([target, p]) => {
+  const registered = Array.from(catalog, ([target, p]): Project => {
     const online = !discoveryError && isReadable(p);
     return {
       target,
@@ -59,4 +63,10 @@ export function projects(): Project[] {
       completedAt: p.lifecycle?.completedAt ?? null,
     };
   });
+  const connected = !discoveryError && !acpDiscoveryError;
+  const defaults = Array.from(deviceWorkspaces, ([target, cwd]): Project => ({
+    target, cwd, agents: projectAgents.get(target) ?? [], connected, online: connected,
+    deviceWorkspace: true, status: 'active', completedAt: null,
+  }));
+  return [...registered, ...defaults];
 }

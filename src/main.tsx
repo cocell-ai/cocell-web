@@ -1,7 +1,7 @@
 import { openService } from './service';
 import { HistorySync, agentLabel as label } from './HistorySync';
 import { DevicePairing, Devices, NewProject } from './Devices';
-import { AgentPicker, agentDevices, deviceHref, deviceName, deviceOf, projectName, route } from './AgentPicker';
+import { AgentPicker, deviceHref, deviceName, deviceOf, projectName, route } from './AgentPicker';
 import { AppSettings, MobileNavigation, type NavigationPanel } from './Navigation';
 import { useMobileViewport } from './useMobileViewport';
 import { deviceWorkspaceScope, localService } from '../shared.ts';
@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { Transcript } from '@cocell/acp-chat';
 import '@cocell/acp-chat/style.css';
-import type { Entry, Project, RecentPage, RecentSort, Message, EventData, State, ConversationHistory } from '../shared.ts';
+import type { Entry, DeviceStatus, Project, RecentPage, RecentSort, Message, EventData, State, ConversationHistory } from '../shared.ts';
 import { Ask } from './forms.tsx';
 import './style.css';
 import './reading.css';
@@ -43,6 +43,7 @@ type Home = RecentPage & {
   login?: boolean;
   recentError?: boolean;
   projects: Project[];
+  devices: DeviceStatus[];
   discoveryError: boolean;
   features: { devices: boolean; login: boolean };
 };
@@ -680,7 +681,7 @@ function Chat({
   );
 }
 const emptyHome: Home = {
-  sessions: [], more: false, projects: [], discoveryError: false,
+  sessions: [], more: false, projects: [], devices: [], discoveryError: false,
   features: { devices: false, login: false },
 };
 function directChatDevice(id: string) {
@@ -776,11 +777,13 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
   const device = homeResponse?.features.devices === false ? 'local' : entry?.target ? deviceOf(entry.target) : sessionDevice || page.device;
   const activeDevice = useRef('');
   activeDevice.current = device;
-  const devices = home?.features.devices ? agentDevices(home.projects) : [];
+  const devices = home?.devices ?? [];
+  const deviceOnline = devices.some((item) => item.id === device && item.online);
   let lastDevice: string | null = null;
   try { lastDevice = localStorage.getItem('cocell.last-device'); } catch {}
-  const initialDevice = devices.find(([id, online]) => online && id === lastDevice)?.[0]
-    ?? devices.find(([, online]) => online)?.[0];
+  const initialDevice = home?.features.devices
+    ? (devices.find(({ id, online }) => online && id === lastDevice) ?? devices.find(({ online }) => online))?.id
+    : undefined;
 
   function openedConversation(entry: Entry) {
     if (signedOut.current || location.hash !== '#' + entry.id) return;
@@ -824,8 +827,8 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
         window.dispatchEvent(new Event('signedout'));
         return;
       }
-      if (result.recentError || !agentDevices(result.projects).some(([device, online]) => device === id && online))
-        throw Error('无法读取该 Agent 的近期对话，请重试');
+      if (!result.devices.some((item) => item.id === id && item.online))
+        throw Error('该 Agent 已离线，请刷新后重试');
       const latest = result.sessions[0];
       const address = latest?.id ?? deviceHref(id).slice(1) + '/new';
       pick('');
@@ -965,9 +968,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
       window.removeEventListener('hashchange', nav);
     };
   }, [homeResponse === null, recentSort]);
-  const all = (home?.projects || []).filter(
-    (p) => deviceOf(p.target) === device && p.agents.length,
-  );
+  const all = (home?.projects || []).filter((p) => deviceOf(p.target) === device);
   const changing = all.some((p) => p.status === 'pending');
   useEffect(() => {
     if (!changing) return;
@@ -1002,8 +1003,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
     archived: all.filter((p) => p.status === 'archived'),
   };
   const project = all.find((p) => p.target === target) ||
-    projects.find((p) => !p.deviceWorkspace && p.online && p.status === 'active') ||
-    projects.find((p) => !p.deviceWorkspace && p.online) ||
+    projects.find((p) => p.online && p.status === 'active') ||
     projects.find((p) => p.online) ||
     projects[0];
   // Keep a draft on its original project when the catalog refreshes.
@@ -1083,9 +1083,8 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
   const available = !!project?.online && !!selected;
   const recent = sessions.filter((s) =>
     match(s.title + ' ' + deviceOf(s.target) + '/' + projectName(s.target) + ' ' + s.agent));
-  const filtered = groups[projectTab].filter((p) => match(projectName(p.target)) || (!p.deviceWorkspace && match(p.target)));
-  const onlineProjectCount = all.filter((p) => !p.deviceWorkspace && p.online).length;
-  const workspaceOnline = all.some((p) => p.deviceWorkspace && p.online);
+  const filtered = groups[projectTab].filter((p) => match(p.target));
+  const onlineProjectCount = all.filter((p) => p.online).length;
   async function projectAction(target: string, action: string) {
     await api('project-status', { target, action });
     // Connector publishes a fresh snapshot on its next scan.
@@ -1103,6 +1102,13 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
         return;
     }
     setNotice('设备已接收请求，请刷新查看进度');
+  }
+  async function createProject(name: string) {
+    const target = device + '/' + name;
+    await projectAction(target, 'create');
+    if (device !== activeDevice.current) return;
+    setProjectTab('active');
+    newChat(target);
   }
   const changeStatus = (p: Project, archive = false) =>
     run('status', async () => {
@@ -1204,7 +1210,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
             <button type="button" ref={agentTrigger} className="switch-agent" aria-label="切换 Agent"
               aria-expanded={inlineAgentPicker} aria-controls={inlineAgentPicker ? 'agent-picker' : undefined}
               onClick={() => showNavigation(inlineAgentPicker ? undefined : 'devices')}>
-              <span className={'dot ' + (all.some((p) => p.online) ? 'live' : '')} />
+              <span className={'dot ' + (deviceOnline ? 'live' : '')} />
               <strong className="grow">{device ? deviceName(device) : '选择 Agent'}</strong>
               切换 <ArrowLeftRight />
             </button>
@@ -1257,7 +1263,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
               disabled={!all.some((p) => p.online)}
               onClick={() =>
                 showHistory(
-                  entry?.target ?? (showNew ? project?.target : undefined),
+                  all.find((p) => p.target === entry?.target)?.target ?? (showNew ? project?.target : undefined),
                   entry?.agent ?? selected,
                 )
               }
@@ -1284,18 +1290,8 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
         {home.discoveryError && <small className="warn">连接 CoCell 失败</small>}
         {error && !showNew && <p role="alert">{error}</p>}
 
-        {tab === 'projects' && all.some((p) => !p.deviceWorkspace && p.connected && p.managed != null) && (
-          <NewProject
-            key={device}
-            device={device}
-            submit={(name) =>
-              run('create', async () => {
-                setProjectTab('active');
-                search('');
-                await projectAction(device + '/' + name, 'create');
-              })
-            }
-          />
+        {tab === 'projects' && deviceOnline && (
+          <NewProject key={device} device={device} submit={createProject} />
         )}
         {tab === 'projects' && (
           <div className="project-filter">
@@ -1371,7 +1367,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                     </small>
                   </div>
                 </button>
-                {!p.deviceWorkspace && (p.status === 'active' || p.status === 'completed') && p.managed != null && p.connected && (
+                {(p.status === 'active' || p.status === 'completed') && p.managed != null && p.connected && (
                   <button
                     className="project-action"
                     aria-label={'立即归档 ' + projectName(p.target)}
@@ -1381,7 +1377,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                     归档
                   </button>
                 )}
-                {!p.deviceWorkspace && p.managed != null && (
+                {p.managed != null && (
                   <button
                     className="project-action"
                     disabled={
@@ -1436,10 +1432,10 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
           </button>
         </div>
         <div className="bottom">
-          <span className={'dot ' + (!home.discoveryError ? 'live' : '')} />
+          <span className={'dot ' + (deviceOnline ? 'live' : '')} />
           {home.discoveryError
             ? '连接中断'
-            : onlineProjectCount === 0 && workspaceOnline ? '默认工作目录在线' : onlineProjectCount + ' 个项目在线'}
+            : onlineProjectCount + ' 个项目在线'}
         </div>
       </aside> : (
         <aside>
@@ -1490,7 +1486,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
             <div className="grow">
               {device ? deviceName(device) + ' · 工作区' : '工作区'}
             </div>
-            {project && !project.deviceWorkspace && (
+            {project && (
               <Preview key={project.target} target={project.target} capabilities={project.capabilities} />
             )}
           </header>
@@ -1500,47 +1496,49 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                 <Mark />
               </div>
               <h1>新对话</h1>
-              <label htmlFor="project">{projects.some((p) => p.deviceWorkspace) ? '工作目录' : '项目'}</label>
-              <select
-                id="project"
-                value={project?.target || ''}
-                onChange={(e) => select(e.target.value)}
-              >
-                {!project && <option>暂无项目</option>}
-                {project?.status === 'archived' && (
-                  <option value={project.target}>{projectName(project.target)} · 已归档</option>
-                )}
-                {projects.map((p) => (
-                  <option key={p.target} value={p.target}>
-                    {projectName(p.target)}
-                    {p.status === 'completed' && ' · 已完成'}
-                    {p.online ? '' : ' · 离线'}
-                  </option>
-                ))}
-              </select>
-              {project && <small className="path">{project.cwd}</small>}
-              <label>对话工具</label>
-              <div className="agents">
-                {project?.agents.map((a) => (
-                  <button
-                    className={selected === a ? 'selected' : ''}
-                    key={a}
-                    onClick={() => {
-                      choose(a);
-                      setNotice('');
-                    }}
-                  >
-                    {label(a)}
-                    {selected === a && <Check />}
-                  </button>
-                ))}
-              </div>
+              {!project && deviceOnline && !groups.archived.length && (
+                <NewProject key={device} device={device} submit={createProject} />
+              )}
+              {project && (
+                <>
+                  <label htmlFor="project">项目</label>
+                  <select id="project" value={project.target} onChange={(e) => select(e.target.value)}>
+                    {project.status === 'archived' && (
+                      <option value={project.target}>{projectName(project.target)} · 已归档</option>
+                    )}
+                    {projects.map((p) => (
+                      <option key={p.target} value={p.target}>
+                        {projectName(p.target)}
+                        {p.status === 'completed' && ' · 已完成'}
+                        {p.online ? '' : ' · 离线'}
+                      </option>
+                    ))}
+                  </select>
+                  <small className="path">{project.cwd}</small>
+                  <label>对话工具</label>
+                  <div className="agents">
+                    {project.agents.map((a) => (
+                      <button
+                        className={selected === a ? 'selected' : ''}
+                        key={a}
+                        onClick={() => {
+                          choose(a);
+                          setNotice('');
+                        }}
+                      >
+                        {label(a)}
+                        {selected === a && <Check />}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
               {!available && (
                 <p className="warn">
                   {!project
                     ? groups.archived.length
                       ? '项目均已归档，可在项目列表中恢复。'
-                      : '未发现项目，请检查设备连接。'
+                      : deviceOnline ? '请先新建项目。' : device ? '设备离线，请检查连接。' : '请选择设备。'
                     : !project.online
                       ? '项目离线，重连后可查看原生对话。'
                       : '请在 Connector 注册 codex-acp 或 claude-agent-acp 命令。'}
@@ -1559,16 +1557,15 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                 />
               )}
               {error && <p role="alert">{error}</p>}
-              <div className="between">
-                <strong>{project?.deviceWorkspace ? '工作目录对话' : '项目对话'}</strong>
-                <button
-                  disabled={!available || !!pending}
-                  onClick={() => showHistory(project?.target, selected)}
-                >
-                  <History />
-                  原生对话
-                </button>
-              </div>
+              {project && (
+                <div className="between">
+                  <strong>项目对话</strong>
+                  <button disabled={!available || !!pending} onClick={() => showHistory(project.target, selected)}>
+                    <History />
+                    原生对话
+                  </button>
+                </div>
+              )}
               {notice && <small>{notice}</small>}
               {sessions
                 .filter((s) => s.target === project?.target && s.agent === selected)

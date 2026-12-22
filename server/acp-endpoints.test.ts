@@ -83,6 +83,10 @@ test('Web discovers agents by full device and project and reports an unavailable
   const server = createServer((req, res) => {
     assert.equal(req.headers.authorization, 'Bearer web-discovery-fixture-token');
     if (req.url === '/v1/projects') return res.end(JSON.stringify(projects));
+    if (req.url === '/v1/devices') return res.end(JSON.stringify([
+      { id: 'first', online: true }, { id: 'unregistered', online: true }, { id: 'empty', online: true },
+      { id: 'revoked', online: false, revokedAt: '2026-12-22T00:00:00Z' },
+    ]));
     assert.equal(req.url, '/v1/acp');
     res.writeHead(acpStatus);
     res.end(JSON.stringify(acpStatus === 200 ? {
@@ -121,10 +125,10 @@ test('Web discovers agents by full device and project and reports an unavailable
   assert.deepEqual(catalog.projectAt('first/work'), { cwd: '/first', online: true, agents: ['codex-acp'] });
   assert.deepEqual(catalog.projectAt('second/work'), { cwd: '/second', online: true, agents: [] });
   assert.deepEqual(catalog.projectAt('unregistered/@device'), { cwd: '/device/workspaces', online: true, agents: ['codex-acp'] });
-  assert.deepEqual(catalog.projects().find((project) => project.target === 'unregistered/@device'), {
-    target: 'unregistered/@device', cwd: '/device/workspaces', agents: ['codex-acp'],
-    connected: true, online: true, deviceWorkspace: true, status: 'active', completedAt: null,
-  });
+  assert.deepEqual(catalog.projects().map((project) => project.target), ['first/work', 'second/work']);
+  assert.deepEqual(catalog.devices, [
+    { id: 'empty', online: true }, { id: 'first', online: true }, { id: 'unregistered', online: true },
+  ]);
   assert.equal(catalog.projectAt('invalid/@device'), undefined);
 
   acpStatus = 404;

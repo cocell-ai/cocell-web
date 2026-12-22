@@ -87,10 +87,24 @@ export function subscribe(e: Entry, listener: Listener, position?: TranscriptPos
     if (!listeners.size) subscribers.delete(e.id);
   };
 }
+class NativeSessionInUse extends Problem {
+  constructor() {
+    super('原生客户端正在使用这段会话，请先在那里关闭会话后重试', 409);
+  }
+}
+
 export async function conversation(e: Entry, cursor?: string, windowed = false, version?: number): Promise<ConversationHistory> {
   projectFor(e.target, e.agent, e.cwd);
-  const room = active(e.id) ?? (e.released || cursor ? undefined : await resumeRoom(e));
-  const base = { entry: visible(room?.entry ?? e), liveId: room?.liveId };
+  let room = active(e.id);
+  if (!room && !e.released && !cursor) {
+    try {
+      room = await resumeRoom(e);
+    } catch (error) {
+      if (!(error instanceof NativeSessionInUse)) throw error;
+    }
+  }
+  const current = room?.entry ?? e;
+  const base = { entry: visible(current), liveId: room?.liveId, released: current.released || undefined };
   if (!windowed) {
     if (cursor) throw new Problem('对话分页已更新，请刷新后重试', 409);
     return { ...base, items: [] };
@@ -111,8 +125,10 @@ export async function conversation(e: Entry, cursor?: string, windowed = false, 
     next: page.start ? room.liveId + '.' + page.start : undefined };
 }
 
-function resumeRoom(entry: Entry, first?: FirstPrompt) {
-  const current = active(entry.id) ?? loading.get(entry.id);
+export async function resumeRoom(entry: Entry, first?: FirstPrompt) {
+  const room = active(entry.id);
+  if (room?.isReleasing) throw new Problem('会话正在释放，请稍后重试', 409);
+  const current = room ?? loading.get(entry.id);
   if (current) return current;
   const pending = start(entry.target, entry.agent, entry, first).finally(() => loading.delete(entry.id));
   loading.set(entry.id, pending);
@@ -120,6 +136,7 @@ function resumeRoom(entry: Entry, first?: FirstPrompt) {
 }
 
 export async function send(e: Entry, input: PromptInput) {
+  if (e.released && !active(e.id)) throw new Problem('请先点击「在 Web 继续」', 409);
   const first = preparePrompt(input);
   const room = await resumeRoom(e, first);
   room.send(first);
@@ -276,7 +293,11 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       await worker.waitForSession(e.sid);
       projectFor(target, agent, cwd);
       worker.bind(r, e);
-      const response = await api.request('session/load', { cwd, mcpServers: [], sessionId: e.sid }, deadline());
+      const response = await api.request('session/load', { cwd, mcpServers: [], sessionId: e.sid }, deadline())
+        .catch((error) => {
+          if (worker.sessions.get(e.sid) === r) worker.sessions.delete(e.sid);
+          throw error;
+        });
       r.options = response.configOptions ?? [];
     } else {
       if (!first) throw new Problem('请填写首条消息');
@@ -320,9 +341,9 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
   } catch (err) {
     const reason = (err as { data?: { reason?: string } })?.data?.reason;
     if (reason === 'thread_active_writer') {
-      if (e && worker.sessions.get(e.sid) === r) worker.sessions.delete(e.sid);
+      if (e) e.released = true;
       r.close();
-      throw new Problem('原生客户端正在使用这段对话，请在另一端释放后重试。草稿已保留', 409);
+      throw new NativeSessionInUse();
     }
     r.close();
     if (err instanceof Problem) throw err;
@@ -519,6 +540,7 @@ export class Room {
   embeddedContext = false;
   closeSupported = false;
   private releasing = false;
+  get isReleasing() { return this.releasing; }
   get canRelease() {
     return !this.closed && !this.busy && !this.pending.size && !this.changing && !this.queued && !this.releasing;
   }

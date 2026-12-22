@@ -1,11 +1,13 @@
 import type { ChatItem as Message, Pending as Question } from '@cocell/acp-chat';
 export type { Message, Question };
+export const deviceWorkspaceScope = '@device';
 export type Project = {
   target: string;
   cwd: string;
   agents: string[];
   online: boolean;
   connected?: boolean;
+  deviceWorkspace?: true;
   status: 'active' | 'completed' | 'archived' | 'pending' | 'failed';
   managed?: boolean;
   capabilities?: { files?: true; ports?: true };

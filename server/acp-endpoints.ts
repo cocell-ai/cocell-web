@@ -4,14 +4,17 @@ import WebSocket, { type ClientOptions } from 'ws';
 import { readFileSync } from 'node:fs';
 import { connect as connectSocket } from 'node:net';
 import { api, ApiError, daemonApi } from '@cocell/cli/api';
+import { isAbsolute } from 'node:path';
+import { deviceWorkspaceScope } from '../shared.ts';
 import { Problem } from './problem.ts';
 
 const name = '[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}';
 const route = new RegExp('^' + name + '/' + name + '/' + name + '$');
+const workspaceRoute = new RegExp('^' + name + '/' + deviceWorkspaceScope + '/' + name + '$');
 const loopback = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
-export type AcpEndpoint = { url: URL; token?: string; cert?: string; key?: string; socketPath?: string };
-type AcpRoute = { device: string; project: string; agent: string };
+export type AcpEndpoint = { url: URL; token?: string; cert?: string; key?: string; socketPath?: string; workspaceCwd?: string };
+type AcpRoute = { device: string; project: string; agent: string; cwd?: string };
 
 export function parseAcpEndpoints(value?: string) {
   const endpoints = new Map<string, AcpEndpoint>();
@@ -54,8 +57,11 @@ export function gatewayEndpoints(routes: readonly AcpRoute[], base: string, toke
   for (const entry of routes) {
     if (!entry || [entry.device, entry.project, entry.agent].some((value) => typeof value !== 'string')) continue;
     const path = [entry.device, entry.project, entry.agent].join('/');
-    if (route.test(path)) endpoints.set(path, {
+    const workspaceCwd = entry.project === deviceWorkspaceScope && typeof entry.cwd === 'string' &&
+      isAbsolute(entry.cwd) && !entry.cwd.includes('\0') ? entry.cwd : undefined;
+    if (route.test(path) || (workspaceCwd && workspaceRoute.test(path))) endpoints.set(path, {
       url: new URL('/v1/acp/' + path, url), token, cert, key,
+      ...(workspaceCwd && { workspaceCwd }),
     });
   }
   return endpoints;
@@ -93,6 +99,14 @@ export function acpProjects() {
     projects.set(target, agents);
   }
   return projects;
+}
+
+export function acpDeviceWorkspaces() {
+  const workspaces = new Map<string, string>();
+  for (const [path, endpoint] of discovered) {
+    if (endpoint.workspaceCwd) workspaces.set(path.slice(0, path.lastIndexOf('/')), endpoint.workspaceCwd);
+  }
+  return workspaces;
 }
 
 class AcpWebSocket extends WebSocket {

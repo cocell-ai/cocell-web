@@ -86,7 +86,11 @@ test('Web discovers agents by full device and project and reports an unavailable
     assert.equal(req.url, '/v1/acp');
     res.writeHead(acpStatus);
     res.end(JSON.stringify(acpStatus === 200 ? {
-      routes: [{ device: 'first', project: 'work', agent: 'codex-acp' }],
+      routes: [
+        { device: 'first', project: 'work', agent: 'codex-acp' },
+        { device: 'unregistered', project: '@device', agent: 'codex-acp', cwd: '/device/workspaces' },
+        { device: 'invalid', project: '@device', agent: 'codex-acp', cwd: 'relative' },
+      ],
     } : { error: 'Unknown endpoint' }));
   });
   server.listen(0, '127.0.0.1');
@@ -116,6 +120,12 @@ test('Web discovers agents by full device and project and reports an unavailable
   await catalog.refresh();
   assert.deepEqual(catalog.projectAt('first/work'), { cwd: '/first', online: true, agents: ['codex-acp'] });
   assert.deepEqual(catalog.projectAt('second/work'), { cwd: '/second', online: true, agents: [] });
+  assert.deepEqual(catalog.projectAt('unregistered/@device'), { cwd: '/device/workspaces', online: true, agents: ['codex-acp'] });
+  assert.deepEqual(catalog.projects().find((project) => project.target === 'unregistered/@device'), {
+    target: 'unregistered/@device', cwd: '/device/workspaces', agents: ['codex-acp'],
+    connected: true, online: true, deviceWorkspace: true, status: 'active', completedAt: null,
+  });
+  assert.equal(catalog.projectAt('invalid/@device'), undefined);
 
   acpStatus = 404;
   await catalog.refresh();
@@ -123,4 +133,5 @@ test('Web discovers agents by full device and project and reports an unavailable
   assert.equal(catalog.acpDiscoveryError, true);
   assert.deepEqual(catalog.projectAt('first/work')?.agents, []);
   assert.equal(catalog.projectAt('first/work')?.online, true);
+  assert.equal(catalog.projectAt('unregistered/@device'), undefined);
 });

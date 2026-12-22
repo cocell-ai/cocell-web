@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { HistoryPage, Project } from '../shared.ts';
 import { api } from './api';
+import { deviceOf, projectName } from './AgentPicker';
 
 export function agentLabel(name: string) {
   const s = name.replace(/^shared-/, '');
@@ -23,6 +24,7 @@ export function HistorySync({
   const dialog = useRef<HTMLDialogElement>(null);
   const [picked, pick] = useState('');
   const project = projects.find((p) => p.target === (target || picked));
+  const targetLabel = (value: string) => deviceOf(value) + '/' + projectName(value);
   const [tool, choose] = useState(initialAgent);
   const agent = project?.agents.find((a) => a === tool) ?? project?.agents[0];
   const [saving, setSaving] = useState(false);
@@ -44,7 +46,7 @@ export function HistorySync({
     >
       <h2 id="sync-title">导入原生对话</h2>
       {target ? (
-        <p className="history-target">{target}</p>
+        <p className="history-target">{targetLabel(target)}</p>
       ) : (
         <select
           aria-label="选择项目"
@@ -60,7 +62,7 @@ export function HistorySync({
             .filter((p) => p.online)
             .map((p) => (
               <option key={p.target} value={p.target}>
-                {p.target}
+                {targetLabel(p.target)}
               </option>
             ))}
         </select>

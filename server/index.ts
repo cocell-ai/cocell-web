@@ -14,7 +14,7 @@ import { chatAction, chatEvents, chatHistory, recentPage } from './chat.ts';
 import { reconcileWorkers } from './room.ts';
 import { input, json, promptBodyLimit } from './chat-http.ts';
 import { Problem } from './problem.ts';
-import type { RecentPage, RecentSort } from '../shared.ts';
+import { deviceWorkspaceScope, type RecentPage, type RecentSort } from '../shared.ts';
 
 const hash = (s: string) => createHash('sha256').update(s).digest();
 const database = webToken || process.env.COCELL_WEB_DATABASE_URL ? openDatabase() : undefined;
@@ -45,12 +45,16 @@ function localOrigin(req: IncomingMessage) {
 }
 
 function allowedTarget(target: unknown) {
+  if (typeof target === 'string' && target.endsWith('/' + deviceWorkspaceScope)) return false;
   return !localMode || (typeof target === 'string' && /^local\/[\w.-]{1,64}$/.test(target));
 }
 
 function targetDevice(target: unknown) {
-  if (typeof target === 'string' && allowedTarget(target) &&
-      /^[\w.-]{1,64}\/[\w.-]{1,64}$/.test(target)) return target.split('/')[0];
+  if (typeof target !== 'string') return;
+  const [device, project, extra] = target.split('/');
+  if (extra === undefined && /^[\w.-]{1,64}$/.test(device) &&
+      (project === deviceWorkspaceScope || /^[\w.-]{1,64}$/.test(project ?? '')) &&
+      (!localMode || device === 'local')) return device;
 }
 
 function allowedDevice(device: string | undefined): device is string {
@@ -195,7 +199,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/api/send' || path === '/api/new' ? promptBodyLimit : undefined);
-  if (b?.target !== undefined && !allowedTarget(b.target)) return json(res, {}, 403);
+  const action = path.startsWith('/api/') ? path.slice(5) : '';
+  if (b?.target !== undefined && !allowedTarget(b.target) &&
+      !(chatActions.has(action) && targetDevice(b.target))) return json(res, {}, 403);
   const valid = (s: unknown): s is string =>
     typeof s === 'string' && /^[\w.-]{1,64}$/.test(s) && s !== '.' && s !== '..';
   if (path === '/api/device') {
@@ -246,7 +252,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       status: b?.target ? projects().find((p) => p.target === b.target)?.status : undefined,
     });
   }
-  const action = path.startsWith('/api/') ? path.slice(5) : '';
   if (!chatActions.has(action)) return json(res, {}, 404);
   const addressed = !['new', 'draft', 'history/list', 'open'].includes(action) && !(action === 'skills' && !b.id);
   const device = addressed ? chatDevice(b.id) : targetDevice(b.target);

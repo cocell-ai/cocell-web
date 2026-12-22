@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import type { TextAttachment } from '../shared';
+import { imageLimit, type TextAttachment } from '../shared';
 import { picture } from './controls';
-
-const imageLimit = 4;
 
 function pastedImages(data: DataTransfer) {
   const files = Array.from(data.files).filter((f) => f.type.startsWith('image/'));
@@ -43,8 +41,7 @@ export function useAttachments(
     setFile(undefined);
     warn('');
   }
-  async function addFile(input: File) {
-    if (input.type.startsWith('image/')) return addImages([input]);
+  async function addTextFile(input: File) {
     if (pending.current || sending) return;
     if (!files) return warn('当前对话不支持文本附件');
     if (file) return warn('请先移除已有文件');
@@ -68,18 +65,18 @@ export function useAttachments(
     if (pending.current || sending) return;
     if (!enabled) return warn('当前对话暂时无法添加图片');
     const room = imageLimit - imagesRef.current.length;
-    if (inputs.length > room) warn('每条消息最多添加 ' + imageLimit + ' 张图片');
-    const batch = inputs.slice(0, Math.max(0, room));
-    if (!batch.length) return;
+    if (inputs.length > room) return warn('每条消息最多添加 ' + imageLimit + ' 张图片');
     pending.current = true;
     setReading(true);
     warn('');
     try {
-      for (const input of batch) {
-        apply([...imagesRef.current, await picture(input)]);
+      for (const input of inputs) {
+        const url = await picture(input);
+        apply([...imagesRef.current, url]);
       }
       if (matchMedia('(pointer:fine)').matches && document.activeElement === document.body)
         area.current?.focus({ preventScroll: true });
+      return true;
     } catch (e) {
       warn(e instanceof DOMException ? '无法读取图片，请换一张重试' : (e as Error).message);
     } finally {
@@ -87,15 +84,17 @@ export function useAttachments(
       setReading(false);
     }
   }
-  async function drop(e: React.DragEvent) {
+  function drop(e: React.DragEvent) {
     if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
-    const dropped = Array.from(e.dataTransfer.files);
+    void addFiles(Array.from(e.dataTransfer.files));
+  }
+  async function addFiles(dropped: File[]) {
     const images = dropped.filter((f) => f.type.startsWith('image/'));
     const texts = dropped.filter((f) => !f.type.startsWith('image/'));
-    if (texts.length > 1) return warn('文本文件一次只能拖入一个');
-    if (images.length) await addImages(images);
-    if (texts.length === 1) await addFile(texts[0]);
+    if (texts.length > 1) return warn('每次只能添加一个文本文件');
+    if (images.length && !(await addImages(images))) return;
+    if (texts.length === 1) await addTextFile(texts[0]);
   }
   useEffect(() => {
     function paste(e: ClipboardEvent) {
@@ -120,7 +119,7 @@ export function useAttachments(
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
   }, [drawer, enabled, sending]);
-  return { images, file, reading, notice, area, clear, removeAt, removeFile, addFile, drop };
+  return { images, file, reading, notice, area, clear, removeAt, removeFile, addFiles, drop };
 }
 
 export function ImageDrafts({

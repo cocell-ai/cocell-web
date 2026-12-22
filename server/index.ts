@@ -11,7 +11,7 @@ import { core, localMode, webToken } from './mode.ts';
 import { chatDevice } from './chat-address.ts';
 import { assetEncoding, assetCacheControl, gzipCached } from './static-assets.ts';
 import { chatJSON, chatRequest } from './chat-client.ts';
-import { input, json } from './chat-http.ts';
+import { input, json, promptBodyLimit } from './chat-http.ts';
 import { Problem } from './problem.ts';
 import type { RecentPage, RecentSort } from '../shared.ts';
 
@@ -199,7 +199,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, await chatJSON(device, '/history?' + query, undefined, caller.signal));
   }
   if (req.method !== 'POST') return json(res, {}, 404);
-  const b = await input(req, path === '/api/send' || path === '/api/new' ? 2 << 20 : undefined);
+  const b = await input(req, path === '/api/send' || path === '/api/new' ? promptBodyLimit : undefined);
   if (b?.target !== undefined && !allowedTarget(b.target)) return json(res, {}, 403);
   const valid = (s: unknown): s is string =>
     typeof s === 'string' && /^[\w.-]{1,64}$/.test(s) && s !== '.' && s !== '..';

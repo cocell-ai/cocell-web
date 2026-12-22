@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { chatSocket, configDir, listenChatSocket } from './chat-socket.ts';
-import { input, json } from './chat-http.ts';
+import { input, json, promptBodyLimit } from './chat-http.ts';
 import { discoveryError, recentProjects, refreshProjects } from './device-catalog.ts';
 import { chatSocketLockName, closeRecents, entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
 import { active, closeWorkers, conversation, create, draft, draftSkills, history, importConversation, projectFor,
@@ -71,7 +71,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, await conversation(e, cursor));
   }
   if (req.method !== 'POST') return json(res, {}, 404);
-  const b = await input(req, path === '/new' || path === '/send' ? 2 << 20 : undefined);
+  const b = await input(req, path === '/new' || path === '/send' ? promptBodyLimit : undefined);
   await refreshProjects();
   reconcileWorkers();
   if (res.destroyed) return;

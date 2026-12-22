@@ -29,6 +29,8 @@ export type Recent = Entry & { busy?: boolean; waiting?: boolean };
 export type RecentSort = 'created' | 'updated';
 export type RecentPage = { sessions: Recent[]; more: boolean; selected?: Entry };
 export type Skill = { name: string; description: string };
+export const imageLimit = 4;
+export const imageUrlLimit = 1_500_000;
 export type TextAttachment = { name: string; text: string };
 export type State = {
   skillsVersion?: number;

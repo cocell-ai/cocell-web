@@ -15,9 +15,10 @@ import {
 } from '@agentclientprotocol/sdk/unstable';
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
-import type { ConversationHistory, EventData, Question, Skill, TextAttachment } from '../shared.ts';
+import type { ConversationHistory, EventData, Question, Skill } from '../shared.ts';
 import { configuredAgents, discoveryError, executionDevice, executionSocket, projectAt } from './device-catalog.ts';
 import { change, historyCursor, markOpened, readHistoryCursor, remember, visible, type NativeEntry as Entry } from './sessions.ts';
+import { preparePrompt, promptParts, type FirstPrompt, type PromptInput } from './prompt.ts';
 import { Problem } from './problem.ts';
 import { hasNativeHistory, nativeHistory, nativeSessions, type NativeHistory } from './native-history.ts';
 
@@ -100,31 +101,14 @@ function resumeRoom(entry: Entry, first?: FirstPrompt) {
   return pending;
 }
 
-export async function send(e: Entry, input: FirstPrompt) {
-  const text = typeof input.text === 'string' ? input.text.trim() : input.text;
-  validateText(text, input.image, input.file);
-  const room = await resumeRoom(e, { ...input, text });
-  room.send(text, input.image, input.file);
+export async function send(e: Entry, input: PromptInput) {
+  const first = preparePrompt(input);
+  const room = await resumeRoom(e, first);
+  room.send(first);
   return room.entry;
 }
 
-type FirstPrompt = {
-  text: string;
-  image?: string;
-  file?: TextAttachment;
-  configOptions?: { configId: string; value: string }[];
-};
-function validateText(text: string, image?: string, file?: TextAttachment) {
-  if (
-    typeof text !== 'string' ||
-    text.length > 120000 ||
-    (!text.trim() && !image && !file) ||
-    (image !== undefined && typeof image !== 'string')
-  )
-    throw new Problem('请填写消息');
-}
-function validatePrompt(room: Room, text: string, image?: string, file?: TextAttachment) {
-  validateText(text, image, file);
+function validatePrompt(room: Room, { images, file }: FirstPrompt) {
   if (
     file !== undefined &&
     (!room.embeddedContext ||
@@ -140,13 +124,11 @@ function validatePrompt(room: Room, text: string, image?: string, file?: TextAtt
   )
     throw new Problem('请添加 128 KB 以内的 UTF-8 文本文件');
 
-  if (image && (!room.image || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(image)))
-    throw new Problem('当前对话不支持此图片');
+  if (images.length && !room.image) throw new Problem('当前对话不支持此图片');
 }
 
-export async function create(target: string, agent: string, first: FirstPrompt) {
-  if (typeof first.text !== 'string' || (!first.text.trim() && !first.image && !first.file))
-    throw new Problem('请填写消息');
+export async function create(target: string, agent: string, input: PromptInput) {
+  const first = preparePrompt(input);
   if (
     first.configOptions !== undefined &&
     (!Array.isArray(first.configOptions) ||
@@ -232,7 +214,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     const api = worker.conn.agent;
     const cwd = project.cwd;
     if (e) {
-      if (first) validatePrompt(r, first.text, first.image, first.file);
+      if (first) validatePrompt(r, first);
       const replay = isClaude(agent);
       if (!replay) {
         const meta = await nativeHistory(e, undefined, 0);
@@ -254,7 +236,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     } else {
       if (!first) throw new Problem('请填写首条消息');
       r.created = true;
-      validatePrompt(r, first.text, first.image, first.file);
+      validatePrompt(r, first);
       const configOptions = init.agentCapabilities?.sessionCapabilities?.options
         ? first.configOptions
         : undefined;
@@ -263,7 +245,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       const response = await api.request('session/new', params, deadline());
       if (worker.closed || r.closed) throw new Problem('Agent 已断开');
       r.options = response.configOptions ?? [];
-      const text = first.text.trim();
+      const text = first.text;
       const created = Date.now();
       worker.bind(
         r,
@@ -271,7 +253,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
           title: (text.split('\n')[0] || first.file?.name || '[图片]').slice(0, 120), created, updated: created }),
       );
       markOpened(r.entry);
-      r.send(text, first.image, first.file);
+      r.send(first);
     }
     if (worker.closed || r.closed) throw new Problem('Agent 已断开');
     projectFor(target, agent, cwd);
@@ -627,40 +609,25 @@ export class Room {
     this.queued = text;
     this.emit();
   }
-  send(text: string, image?: string, file?: TextAttachment) {
+  send(first: FirstPrompt) {
+    const { text, images, file } = first;
     const { target, agent, cwd } = this.entry;
     projectFor(target, agent, cwd);
-    validatePrompt(this, text, image, file);
+    validatePrompt(this, first);
     if (this.changing || this.releasing) throw new Problem('请等待当前操作完成');
     if (this.busy) throw new Problem('当前对话正在生成', 409);
     this.busy = true;
     this.turn = randomUUID();
     change(this.entry, this.entry.title, true);
     this.apply({ type: 'start' });
-    const imagePart = image ? { type: 'image' as const, data: image.split(',')[1], mimeType: 'image/jpeg' } : undefined;
-    if (imagePart) this.update({ sessionUpdate: 'user_message_chunk', content: imagePart });
+    for (const content of images) this.update({ sessionUpdate: 'user_message_chunk', content });
     const caption = (file ? '[文件 ' + file.name + '] ' : '') + text;
     if (caption) this.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: caption } });
     let completed = false;
     void this.conn.agent
       .request<PromptResponse>('session/prompt', {
         sessionId: this.entry.sid,
-        prompt: [
-          ...(imagePart ? [imagePart] : []),
-          ...(file
-            ? [
-                {
-                  type: 'resource' as const,
-                  resource: {
-                    uri: 'attachment://local/' + encodeURIComponent(file.name),
-                    mimeType: 'text/plain',
-                    text: file.text,
-                  },
-                },
-              ]
-            : []),
-          ...(text ? [{ type: 'text' as const, text }] : []),
-        ],
+        prompt: promptParts(first),
       })
       .then((r) => {
         completed = r.stopReason === 'end_turn';
@@ -678,7 +645,7 @@ export class Room {
         this.queued = undefined;
         if (next && completed && !this.closed) {
           try {
-            this.send(next);
+            this.send(preparePrompt({ text: next }));
           } catch {
             this.close('项目或工具已变更，未发送排队消息');
           }
@@ -694,7 +661,7 @@ export class Room {
   }
   async steer(turn: unknown, text: string) {
     projectFor(this.entry.target, this.entry.agent, this.entry.cwd);
-    validatePrompt(this, text);
+    preparePrompt({ text });
     if (!this.steeringSupported) throw new Problem('当前 Agent 不支持插入消息');
     if (typeof turn !== 'string' || turn !== this.turn || this.closed || this.steering)
       throw new Problem('这一轮已结束或正在插入另一条消息，请检查对话后重试', 409);

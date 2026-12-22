@@ -1,3 +1,4 @@
+import { imageUrlLimit } from '../shared';
 import { settingLabel } from '@cocell/acp-chat';
 import {
   isValidElement,
@@ -425,6 +426,6 @@ export async function picture(file: Blob) {
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
   const url = canvas.toDataURL('image/jpeg', 0.82);
-  if (url.length > 1500000) throw Error('图片过大，请裁剪后发送');
+  if (url.length > imageUrlLimit) throw Error('图片过大，请裁剪后发送');
   return url;
 }

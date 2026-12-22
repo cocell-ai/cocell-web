@@ -1,0 +1,82 @@
+name: CoCell Web container
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-container-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/cocell-ai/cocell-web
+      COCELL_WEB_IMAGE: co-cell-web:ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: co-cell-web
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: cocell-ai/cocell
+          ref: 752e2f733f952b4af6b71df4816fb912ac50a541
+          path: co-cell
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: cocell-ai/acp-chat
+          ref: 3375e9898828e1bc2e87fe896ee553540da1b98c
+          path: acp-chat
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            co-cell/pnpm-lock.yaml
+            acp-chat/pnpm-lock.yaml
+            co-cell-web/pnpm-lock.yaml
+
+      - name: Build and test the image
+        working-directory: co-cell-web
+        run: |
+          ./build.sh
+          node --test server/*.test.ts
+          docker image inspect "$COCELL_WEB_IMAGE" --format '{{.Id}}'
+
+      - name: Publish to GHCR
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          tag="$IMAGE:sha-$GITHUB_SHA"
+          docker tag "$COCELL_WEB_IMAGE" "$tag"
+          docker push "$tag"
+          master="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')"
+          if [[ "$master" == "$GITHUB_SHA" ]]; then
+            docker tag "$tag" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi

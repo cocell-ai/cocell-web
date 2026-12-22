@@ -6,7 +6,7 @@ import { agent, client } from '@agentclientprotocol/sdk';
 import { createNodeHttpHandler, createNodeWebSocketUpgradeHandler } from '@agentclientprotocol/sdk/experimental/node';
 import { AcpServer } from '@agentclientprotocol/sdk/experimental/server';
 import { WebSocketServer } from 'ws';
-import { acpStream, parseAcpEndpoints } from './acp-endpoints.ts';
+import { acpStream, gatewayEndpoints, parseAcpEndpoints } from './acp-endpoints.ts';
 
 test('ACP endpoint configuration selects an exact project and excludes plaintext remote URLs', () => {
   const key = 'personal/cells/test-agent';
@@ -18,6 +18,18 @@ test('ACP endpoint configuration selects an exact project and excludes plaintext
   for (const url of ['ws://example.test/acp', 'https://name:secret@example.test/acp', 'file:///tmp/agent']) {
     assert.throws(() => parseAcpEndpoints(JSON.stringify({ [key]: { url } })));
   }
+});
+
+test('gateway URLs are derived from the authenticated CoCell origin and route names', () => {
+  const endpoints = gatewayEndpoints([
+    { device: 'personal', project: 'cells', agent: 'codex-acp' },
+    { device: 'personal', project: '../other', agent: 'codex-acp' },
+  ], 'https://cocell.example.test:8443/metadata', 'fixture-token');
+  assert.equal(endpoints.size, 1);
+  assert.equal(endpoints.get('personal/cells/codex-acp')?.url.href,
+    'wss://cocell.example.test:8443/v1/acp/personal/cells/codex-acp');
+  assert.equal(endpoints.get('personal/cells/codex-acp')?.token, 'fixture-token');
+  assert.throws(() => gatewayEndpoints([], 'http://cocell.example.test', 'fixture-token'));
 });
 
 for (const protocol of ['http', 'ws']) {

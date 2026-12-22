@@ -1,10 +1,10 @@
 import { listDeviceProjects } from '@cocell/cli/api';
-import { acpProjects } from './acp-endpoints.ts';
+import { acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
 import { connectorSocket } from './chat-socket.ts';
 
 export const executionDevice = process.env.COCELL_CHAT_DEVICE ?? 'local';
 export const executionSocket = executionDevice === 'local' ? connectorSocket : undefined;
-const endpointsByProject = acpProjects();
+let endpointsByProject = acpProjects();
 let projectsByName = new Map<string, { cwd: string; online: boolean; active: boolean }>();
 export let discoveryError = true;
 export function agentProjects() {
@@ -31,7 +31,10 @@ export function refreshProjects() {
 
 async function discover() {
   try {
-    const items = await listDeviceProjects(executionDevice, executionSocket);
+    const [items] = await Promise.all([
+      listDeviceProjects(executionDevice, executionSocket), refreshAcpEndpoints(),
+    ]);
+    endpointsByProject = acpProjects();
     const readable = new Set(items.filter((item) => item.online &&
       (!item.lifecycle || item.lifecycle.status === 'active' || item.lifecycle.status === 'completed')));
     projectsByName = new Map(items.map((item) => [item.project, {

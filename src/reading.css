@@ -443,7 +443,9 @@
 }
 
 .chat .transcript .acp-question {
-  font-size: inherit;
+  font-size: 13px;
+  padding: 10px 12px;
+  margin: 10px 0;
 }
 .chat .transcript .acp-answer {
   padding: 0;
@@ -471,14 +473,14 @@
 }
 .chat .acp-question .acp-prompt,
 .chat .acp-question legend {
-  line-height: 1.6;
-  margin-bottom: 8px;
+  line-height: 1.45;
+  margin-bottom: 4px;
 }
 .chat .acp-question .acp-prompt {
-  margin-top: 16px;
+  margin-top: 8px;
 }
 .chat .acp-question fieldset {
-  margin: 12px 0 16px;
+  margin: 7px 0 9px;
 }
 .chat .acp-question fieldset:has(+ fieldset) {
   margin-bottom: 0;
@@ -487,14 +489,16 @@
   margin-top: 0;
 }
 .chat .acp-question .acp-choice {
-  padding: 5px 8px;
+  padding: 2px 6px;
   margin: 0;
-  border-radius: 6px;
+  border-radius: 4px;
 }
 .chat .acp-question .acp-choice:has(input:checked) {
   background: var(--tint);
 }
 .chat .acp-question .acp-choice input {
+  width: 13px;
+  height: 13px;
   margin-top: 2px;
 }
 .chat .acp-question fieldset:has(textarea) legend {
@@ -504,16 +508,18 @@
   font-weight: 400;
 }
 .chat .acp-question fieldset :is(textarea, select, input:not([type='radio'], [type='checkbox'])) {
-  line-height: 1.5;
-  font-size: inherit;
+  line-height: 1.45;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 5px;
 }
 .chat .acp-question button {
-  font-size: inherit;
-  min-height: 36px;
+  font-size: 12px;
+  min-height: 26px;
   max-width: 100%;
-  padding: 8px 14px;
-  border-radius: 9px;
-  margin: 4px 8px 0 0;
+  padding: 3px 12px;
+  border-radius: 6px;
+  margin: 4px 6px 0 0;
 }
 .chat .acp-question button[type='submit'] {
   background: var(--accent);
@@ -531,6 +537,6 @@
     font-size: 16px;
   }
   .chat .acp-question button {
-    min-height: 44px;
+    min-height: 34px;
   }
 }

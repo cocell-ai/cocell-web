@@ -6,6 +6,7 @@ import {
   ndJsonStream,
   type ClientConnection,
   type InitializeResponse,
+  type ListSessionsResponse,
   type NewSessionRequest,
   type PromptResponse,
   type SessionUpdate,
@@ -17,10 +18,9 @@ import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
 import type { ConversationHistory, EventData, Question, Skill } from '../shared.ts';
 import { configuredAgents, discoveryError, executionDevice, executionSocket, projectAt } from './device-catalog.ts';
-import { change, historyCursor, markOpened, readHistoryCursor, remember, visible, type NativeEntry as Entry } from './sessions.ts';
+import { change, markOpened, remember, visible, type NativeEntry as Entry } from './sessions.ts';
 import { preparePrompt, promptParts, type FirstPrompt, type PromptInput } from './prompt.ts';
 import { Problem } from './problem.ts';
-import { hasNativeHistory, nativeHistory, nativeSessions, type NativeHistory } from './native-history.ts';
 
 type Answer = {
   option?: string;
@@ -57,40 +57,11 @@ export function subscribe(e: Entry, listener: Listener) {
     if (!listeners.size) subscribers.delete(e.id);
   };
 }
-export async function conversation(e: Entry, token?: string): Promise<ConversationHistory> {
+export async function conversation(e: Entry, cursor?: string): Promise<ConversationHistory> {
   projectFor(e.target, e.agent, e.cwd);
-  let room = active(e.id);
-  if (!room && !token && isClaude(e.agent)) room = await resumeRoom(e);
-  const [cursor, liveId] = (token && readHistoryCursor(e.id, token)) || [];
-  if (token && (!cursor || (liveId ?? undefined) !== room?.liveId))
-    throw new Problem('对话状态或分页已更新，请刷新历史后重试', 409);
-  let page = await historyPage(e, room, cursor);
-  if (room !== active(e.id)) {
-    // A room may take over or release while the native page is in flight.
-    if (cursor) throw new Problem('对话状态已更新，请刷新历史后重试', 409);
-    room = active(e.id);
-    page = await historyPage(e, room);
-    if (room !== active(e.id)) throw new Problem('对话状态已更新，请刷新历史后重试', 409);
-  }
-  const row = remember({ ...e, title: (page.title || e.title).slice(0, 120), created: page.created || e.created,
-    updated: page.updated || e.updated });
-  return { entry: visible(row), items: page.items,
-    next: page.next ? historyCursor(e.id, page.next, room?.liveId) : undefined, liveId: room?.liveId };
-}
-async function historyPage(e: Entry, room?: Room, cursor?: string) {
-  if (!room || cursor) return nativeHistory(e, cursor);
-  if (!hasNativeHistory(e.agent)) return room.anchor;
-  try {
-    const older = room.anchor.next ? await nativeHistory(e, room.anchor.next) : await nativeHistory(e, undefined, 0);
-    return { ...older, items: [...older.items, ...room.anchor.items] };
-  } catch (error) {
-    // A newly created Codex thread can be in memory before its first prompt is persisted.
-    if (room.created && error instanceof Problem && error.status === 404) return room.anchor;
-    throw error;
-  }
-}
-function isClaude(agent: string) {
-  return agent === 'claude-agent-acp' || agent === 'shared-claude-agent-acp';
+  if (cursor) throw new Problem('对话分页已更新，请刷新后重试', 409);
+  const room = active(e.id) ?? (e.released ? undefined : await resumeRoom(e));
+  return { entry: visible(room?.entry ?? e), items: [], liveId: room?.liveId };
 }
 
 function resumeRoom(entry: Entry, first?: FirstPrompt) {
@@ -176,21 +147,65 @@ export function draftSkills(target: string, agent: string) {
   );
 }
 
-export async function history(target: string, agent: string, cursor?: string) {
+async function withSessionList<T>(target: string, agent: string,
+  run: (list: (cursor?: string) => Promise<ListSessionsResponse>, cwd: string) => Promise<T>) {
   const { cwd } = projectFor(target, agent);
-  const page = await nativeSessions(agent, cwd, cursor);
-  const sessions = page.sessions.filter(({ sid }) => sid && sid.length <= 512)
-    .map(({ sid, title, updated }) => ({ id: sid, title: title.slice(0, 120), updated }));
-  return { sessions, next: page.next };
+  const worker = acquire(agent);
+  const options = deadline();
+  try {
+    const init = await worker.ready;
+    if (!init.agentCapabilities?.sessionCapabilities?.list)
+      throw new Problem('该 Agent 不支持通过 ACP 列出原生对话', 501);
+    const list = async (cursor?: string) => {
+      projectFor(target, agent, cwd);
+      options.cancellationSignal.throwIfAborted();
+      const page = await worker.conn.agent.request('session/list', { cwd, cursor }, options);
+      projectFor(target, agent, cwd);
+      return { ...page, sessions: page.sessions.filter((session) =>
+        session.cwd === cwd && session.sessionId && session.sessionId.length <= 512) };
+    };
+    return await run(list, cwd);
+  } catch (err) {
+    if (err instanceof Problem) throw err;
+    if (options.cancellationSignal.aborted) throw new Problem('读取原生对话列表超时，请重试', 504);
+    throw new Problem('无法读取 ACP 原生对话列表，请检查 Agent 和设备状态', 503);
+  } finally {
+    worker.inFlight--;
+  }
 }
 
-export async function importConversation(target: string, agent: string, sid: string) {
-  const { cwd } = projectFor(target, agent);
-  const loaded = await nativeHistory({ id: '', target, cwd, agent, sid, updated: 0, title: '' });
-  const row = remember({ target, cwd, agent, sid, title: loaded.title.slice(0, 120),
-    created: loaded.created, updated: loaded.updated });
-  markOpened(row);
-  return visible(row);
+export function history(target: string, agent: string, cursor?: string) {
+  return withSessionList(target, agent, async (list) => {
+    const page = await list(cursor);
+    return {
+      sessions: page.sessions.map((session) => ({
+        id: session.sessionId, title: (session.title || '').slice(0, 120),
+        updated: Date.parse(session.updatedAt || '') || 0,
+      })),
+      next: page.nextCursor || undefined,
+    };
+  });
+}
+
+export function importConversation(target: string, agent: string, sid: string) {
+  return withSessionList(target, agent, async (list, cwd) => {
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await list(cursor);
+      const session = page.sessions.find((item) => item.sessionId === sid);
+      if (session) {
+        const row = remember({ target, cwd, agent, sid, title: (session.title || '').slice(0, 120),
+          updated: Date.parse(session.updatedAt || '') || 0 });
+        markOpened(row);
+        return visible(row);
+      }
+      cursor = page.nextCursor || undefined;
+      if (cursor && seen.has(cursor)) throw new Problem('Agent 返回了重复的对话分页游标', 502);
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    throw new Problem('在此项目中找不到原生对话', 404);
+  });
 }
 
 export function projectFor(target: string, agent: string, cwd?: string) {
@@ -215,27 +230,14 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     const cwd = project.cwd;
     if (e) {
       if (first) validatePrompt(r, first);
-      const replay = isClaude(agent);
-      if (!replay) {
-        const meta = await nativeHistory(e, undefined, 0);
-        e.created ??= meta.created;
-      }
+      if (!init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持通过 ACP 加载对话历史', 501);
       await worker.waitForSession(e.sid);
       projectFor(target, agent, cwd);
-      const resume = !replay && init.agentCapabilities?.sessionCapabilities?.resume;
-      if (!resume && !init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持恢复对话');
       worker.bind(r, e);
-      r.loadingHistory = !replay;
-      const response = await api.request(resume ? 'session/resume' : 'session/load',
-        { cwd, mcpServers: [], sessionId: e.sid }, deadline());
-      r.loadingHistory = false;
+      const response = await api.request('session/load', { cwd, mcpServers: [], sessionId: e.sid }, deadline());
       r.options = response.configOptions ?? [];
-      // Capture the saved boundary while this worker owns the native writer and
-      // before sending. The continuation is exclusive of this one saved item.
-      if (!replay) r.anchor = await nativeHistory(e, undefined, 1);
     } else {
       if (!first) throw new Problem('请填写首条消息');
-      r.created = true;
       validatePrompt(r, first);
       const configOptions = init.agentCapabilities?.sessionCapabilities?.options
         ? first.configOptions
@@ -301,7 +303,7 @@ export function warmWorkers() {
   if (discoveryError) return;
   const agents = new Set(configuredAgents());
   for (const agent of agents) {
-    if (!hasNativeHistory(agent) || initializedAgents.has(agent) || shared.has(agent)) continue;
+    if ((agent !== 'codex-acp' && agent !== 'shared-codex-acp') || initializedAgents.has(agent) || shared.has(agent)) continue;
     try { acquire(agent).inFlight--; }
     catch { console.warn('ACP initialization unavailable', agent); }
   }
@@ -469,9 +471,6 @@ export class Room {
     this.emit(from);
   }
   readonly liveId = randomUUID();
-  anchor: NativeHistory = { title: '', updated: 0, items: [] };
-  created = false;
-  loadingHistory = false;
   pending = new Map<string, { q: Question; resolve: (a: Answer) => void }>();
   busy = false;
   image = false;
@@ -585,7 +584,6 @@ export class Room {
       this.emit();
       return;
     }
-    if (this.loadingHistory) return;
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       const { rawInput, rawOutput, content, ...rest } = u;
       const limited = (v: unknown) => {

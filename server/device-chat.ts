@@ -7,7 +7,6 @@ import { discoveryError, recentProjects, refreshProjects } from './device-catalo
 import { chatSocketLockName, closeRecents, entry, initializeAddresses, recent, visible, type NativeEntry } from './sessions.ts';
 import { active, closeWorkers, conversation, create, draft, draftSkills, history, importConversation, projectFor,
   reconcileWorkers, send, subscribe, warmWorkers } from './room.ts';
-import { closeHistoryReader } from './codex-history.ts';
 import { Problem } from './problem.ts';
 import type { EventData } from '../shared.ts';
 
@@ -144,7 +143,6 @@ void refreshWorkers();
 const scan = setInterval(() => void refreshWorkers(), 5000);
 function stop() {
   clearInterval(scan);
-  closeHistoryReader();
   closeWorkers();
   server.close(closeRecents);
   server.closeAllConnections();

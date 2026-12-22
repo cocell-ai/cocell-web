@@ -3,12 +3,13 @@ import { ApiError } from '@cocell/cli/api';
 import { Socket } from 'node:net';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { projects, refresh, discoveryError } from './catalog.ts';
 import { openDatabase, webLogins } from './storage.ts';
 import { core, localMode, webToken } from './mode.ts';
 import { chatDevice } from './chat-address.ts';
+import { assetEncoding, assetCacheControl, gzipCached } from './static-assets.ts';
 import { chatJSON, chatRequest } from './chat-client.ts';
 import { input, json } from './chat-http.ts';
 import { Problem } from './problem.ts';
@@ -89,7 +90,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === 'GET' && (path === '/' || /^\/assets\/[\w.-]+\.(js|css)$/.test(path))) {
     const file = path === '/' ? '/index.html' : path;
-    const bytes = await readFile(new URL('../dist' + file, import.meta.url));
+    const target = new URL('../dist' + file, import.meta.url);
+    const [bytes, info] = await Promise.all([readFile(target), stat(target)]);
     res.setHeader(
       'Content-Type',
       file.endsWith('.js')
@@ -98,7 +100,12 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
           ? 'text/css'
           : 'text/html; charset=utf-8',
     );
-    res.end(bytes);
+    res.setHeader('Cache-Control', assetCacheControl(path));
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (assetEncoding(req.headers['accept-encoding'], bytes.length)) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.end(gzipCached(file + ':' + info.mtimeMs, bytes));
+    } else res.end(bytes);
     return;
   }
   if (localMode && ['/api/devices', '/api/device', '/api/device-pairing', '/api/login', '/api/logout'].includes(path))

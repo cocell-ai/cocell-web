@@ -25,30 +25,30 @@ jobs:
       IMAGE: ghcr.io/cocell-ai/cocell-web
       COCELL_WEB_IMAGE: co-cell-web:ci
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           path: co-cell-web
           persist-credentials: false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           repository: cocell-ai/cocell
           ref: 752e2f733f952b4af6b71df4816fb912ac50a541
           path: co-cell
           persist-credentials: false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           repository: cocell-ai/acp-chat
           ref: 3375e9898828e1bc2e87fe896ee553540da1b98c
           path: acp-chat
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 10.33.4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: pnpm

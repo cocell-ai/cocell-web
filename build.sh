@@ -15,7 +15,8 @@ npm install --prefix "$artifacts/runtime" --prefer-offline --no-audit --no-fund 
   --ignore-scripts --omit=optional "$artifacts"/cli/cocell-cli-*.tgz \
   "@agentclientprotocol/sdk@$(node -p "require('./package.json').dependencies['@agentclientprotocol/sdk']")" \
   "postgres@$(node -p "require('./package.json').dependencies.postgres")" \
-  "httpxy@$(node -p "require('./package.json').dependencies.httpxy")"
+  "httpxy@$(node -p "require('./package.json').dependencies.httpxy")" \
+  "ws@$(node -p "require('./package.json').dependencies.ws")"
 rm -f "$artifacts/runtime/node_modules/.bin/cocell" \
   "$artifacts/runtime/node_modules/.bin/cocelld" \
   "$artifacts/runtime/node_modules/@cocell/cli/dist/cli.js" \

@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { encodedJSON } from './response-encoding.ts';
-import { projects, refresh, discoveryError, acpDiscoveryError } from './catalog.ts';
+import { projects, devices, refresh, discoveryError, acpDiscoveryError } from './catalog.ts';
 import { openDatabase, webLogins } from './storage.ts';
 import { chatOwner, core, localMode, webToken } from './mode.ts';
 import { chatDevice, targetDevice } from './chat-address.ts';
@@ -167,7 +167,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (selected && !allowedDevice(device)) throw new Problem('找不到此对话', 404);
     const catalog = projects();
     const scope = allowedDevice(device) && /^[\w.-]{1,64}$/.test(device);
-    const online = localMode || catalog.some((project) => targetDevice(project.target) === device && project.connected);
+    const online = localMode || devices.some((item) => item.id === device && item.online) ||
+      catalog.some((project) => targetDevice(project.target) === device && project.connected);
     let page: RecentPage & { recentError?: boolean } = { sessions: [], more: false };
     if (scope && online) {
       try {
@@ -178,7 +179,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
         page.recentError = true;
       }
     } else if (selected) throw new Problem('设备离线，请上线后再打开对话', 503);
-    return encodedJSON(res, { ...page, projects: catalog, discoveryError: discoveryError || acpDiscoveryError,
+    return encodedJSON(res, { ...page, projects: catalog, devices, discoveryError: discoveryError || acpDiscoveryError,
       features: { devices: !localMode, login: !localMode } }, req.headers['accept-encoding']);
   }
   if (req.method === 'GET' && path === '/api/events') {
@@ -200,6 +201,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/api/send' || path === '/api/new' ? promptBodyLimit : undefined);
   const action = path.startsWith('/api/') ? path.slice(5) : '';
+  if (action === 'new' && !allowedTarget(b.target)) throw new Problem('请先选择普通项目');
   if (b?.target !== undefined && !allowedTarget(b.target) &&
       !(chatActions.has(action) && allowedDevice(targetDevice(b.target)))) return json(res, {}, 403);
   const valid = (s: unknown): s is string =>

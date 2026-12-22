@@ -1,11 +1,12 @@
-import { listDeviceProjects, listProjects, type ProjectInfo } from '@cocell/cli/api';
-import type { Project } from '../shared.ts';
+import { api, listDeviceProjects, listProjects, type DeviceInfo, type ProjectInfo } from '@cocell/cli/api';
+import type { DeviceStatus, Project } from '../shared.ts';
 import { chatOwner, localMode, socketPath } from './mode.ts';
 import { acpDeviceWorkspaces, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
 
 let catalog = new Map<string, ProjectInfo>();
 let projectAgents = new Map<string, string[]>();
 let deviceWorkspaces = new Map<string, string>();
+export let devices: DeviceStatus[] = [];
 export let acpDiscoveryError = false;
 export function hasCommand(target: string, command: string) {
   const item = catalog.get(target);
@@ -20,17 +21,24 @@ export function refresh() {
 }
 async function discover() {
   try {
-    const [items, routesAvailable] = await Promise.all([
+    const [items, routesAvailable, discoveredDevices] = await Promise.all([
       localMode ? listDeviceProjects('local', socketPath) : listProjects(),
       refreshAcpEndpoints(socketPath, chatOwner),
+      localMode ? [{ id: 'local', online: true }] :
+        api<DeviceInfo[]>('devices', 'GET', undefined, AbortSignal.timeout(2500))
+          .then((items) => items.filter((item) => !item.revokedAt)).catch(() => undefined),
     ]);
     catalog = new Map(items.map((item) => [(chatOwner ?? item.device) + '/' + item.project, item]));
     projectAgents = acpProjects();
     deviceWorkspaces = acpDeviceWorkspaces();
+    if (discoveredDevices) {
+      devices = discoveredDevices.map(({ id, online }) => ({ id, online })).sort((a, b) => a.id.localeCompare(b.id));
+    }
     acpDiscoveryError = !routesAvailable;
     discoveryError = false;
   } catch {
     if (!discoveryError || !catalog.size) console.warn('CoCell project discovery unavailable');
+    if (localMode) devices = [{ id: 'local', online: false }];
     discoveryError = true;
   }
 }
@@ -49,7 +57,7 @@ export function projectAt(target: string) {
 }
 
 export function projects(): Project[] {
-  const registered = Array.from(catalog, ([target, p]): Project => {
+  return Array.from(catalog, ([target, p]): Project => {
     const online = !discoveryError && isReadable(p);
     return {
       target,
@@ -63,10 +71,4 @@ export function projects(): Project[] {
       completedAt: p.lifecycle?.completedAt ?? null,
     };
   });
-  const connected = !discoveryError && !acpDiscoveryError;
-  const defaults = Array.from(deviceWorkspaces, ([target, cwd]): Project => ({
-    target, cwd, agents: projectAgents.get(target) ?? [], connected, online: connected,
-    deviceWorkspace: true, status: 'active', completedAt: null,
-  }));
-  return [...registered, ...defaults];
 }

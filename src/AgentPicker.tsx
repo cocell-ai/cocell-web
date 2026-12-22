@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Check, Server, X } from 'lucide-react';
-import { deviceWorkspaceScope, type Project } from '../shared.ts';
+import { deviceWorkspaceScope, type DeviceStatus } from '../shared.ts';
 
 export const deviceOf = (target: string) => target.split('/')[0];
 export function projectName(target: string) {
@@ -18,17 +18,8 @@ export function route(hash: string) {
   return { device: '', create: false, session: hash === 'new' ? '' : hash };
 }
 
-export function agentDevices(projects: Project[]) {
-  const groups = new Map<string, boolean>();
-  for (const project of projects) {
-    const id = deviceOf(project.target);
-    groups.set(id, !!groups.get(id) || !!(project.connected && project.agents.length));
-  }
-  return [...groups].sort(([a], [b]) => a.localeCompare(b));
-}
-
 export function AgentPicker({ devices, current, switching, error, select, close, inline = false }: {
-  devices: ReturnType<typeof agentDevices>;
+  devices: DeviceStatus[];
   current: string;
   switching: string;
   error: string;
@@ -45,7 +36,7 @@ export function AgentPicker({ devices, current, switching, error, select, close,
   }, [inline]);
   const rows = (
     <>
-      {devices.map(([id, online]) => (
+      {devices.map(({ id, online }) => (
         <button key={id} type="button" className="agent-picker-row row"
           aria-current={id === current || undefined} disabled={!online || switching === id}
           onClick={() => select(id)}>

@@ -24,17 +24,19 @@ export type HistoryPage = {
   sessions: Pick<Entry, 'id' | 'title' | 'updated'>[];
   next?: string | null;
 };
-export type ConversationHistory = { entry: Entry; items: Message[]; next?: string; liveId?: string };
+export type ConversationHistory = { entry: Entry; items: Message[]; next?: string; liveId?: string; start?: number; version?: number };
 export type Recent = Entry & { busy?: boolean; waiting?: boolean };
 export type RecentSort = 'created' | 'updated';
 export type RecentPage = { sessions: Recent[]; more: boolean; selected?: Entry };
+export type ModelPreferences = { model?: string; effort?: string };
 export type Skill = { name: string; description: string };
+export const imageLimit = 4;
+export const imageUrlLimit = 1_500_000;
 export type TextAttachment = { name: string; text: string };
 export type State = {
   skillsVersion?: number;
   embeddedContext?: boolean;
   busy: boolean;
-  steerTurn?: string;
   canRelease?: boolean;
   released?: boolean;
   image?: boolean;
@@ -45,6 +47,8 @@ export type State = {
 };
 export type EventData = {
   reset?: boolean;
+  resync?: boolean;
+  version?: number;
   liveId?: string;
   from: number;
   items: Message[];

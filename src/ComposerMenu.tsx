@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import type { useAttachments } from './ComposerImage';
-import type { Skill } from '../shared';
+import { imageLimit, type Skill } from '../shared';
 import './composer-menu.css';
 
 type Token = { start: number; end: number; query: string };
@@ -210,7 +210,7 @@ export function ComposerMenu({
     window.addEventListener('resize', position);
     return () => window.removeEventListener('resize', position);
   }, [p.menu]);
-  const canImage = images && !a.image,
+  const canImage = images && a.images.length < imageLimit,
     canFile = files && !a.file;
   function pickFile() {
     p.close();
@@ -223,10 +223,10 @@ export function ComposerMenu({
         hidden
         ref={input}
         type="file"
+        multiple={canImage}
         accept={canFile ? undefined : 'image/*'}
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void a.addFile(f);
+          if (e.target.files) void a.addFiles(Array.from(e.target.files));
           e.target.value = '';
         }}
       />

@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readFileSync, writeFileSync, constants } from 'node:fs';
 import type { Entry, RecentSort } from '../shared.ts';
 import { chatAddress } from './chat-address.ts';
@@ -34,19 +34,6 @@ function mac(value: string) {
 
 export function chatSocketLockName(path: string) {
   return '\0cocell-chat-' + mac('socket-startup\0' + path).toString('hex');
-}
-
-export function historyCursor(id: string, cursor: string, liveId?: string) {
-  const value = Buffer.from(JSON.stringify([cursor, liveId])).toString('base64url');
-  return value + '.' + mac('history\0' + id + '\0' + value).toString('base64url');
-}
-
-export function readHistoryCursor(id: string, token: string): [string, string | null] | undefined {
-  if (!/^[\w-]+\.[\w-]{43}$/.test(token)) return;
-  const [value, signature] = token.split('.');
-  const expected = mac('history\0' + id + '\0' + value).toString('base64url');
-  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) return;
-  return JSON.parse(Buffer.from(value, 'base64url').toString());
 }
 
 export function remember(input: Omit<NativeEntry, 'id'>) {

@@ -1442,13 +1442,20 @@ input {
 }
 .image-draft {
   position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
   width: fit-content;
   margin: 14px 0 0 15px;
 }
-.image-draft > button:first-child {
+.image-thumb {
+  position: relative;
+}
+.image-thumb > button:first-child {
   padding: 0;
 }
-.image-draft > button img {
+.image-thumb > button img {
   width: clamp(56px, 10dvh, 80px);
   aspect-ratio: 1;
   object-fit: cover;

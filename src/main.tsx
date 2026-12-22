@@ -119,17 +119,21 @@ function Login({ done }: { done: () => void }) {
 }
 function Chat({
   capabilities,
-  entry,
+  entry: initialEntry,
   onChange,
+  onEntry,
   drawer,
   toggle,
 }: {
   capabilities?: Project['capabilities'];
   entry: Entry;
   onChange: () => void;
+  onEntry?: (entry: Entry) => void;
   drawer: boolean;
   toggle: () => void;
 }) {
+  const [resolvedEntry, setResolvedEntry] = useState<Entry>();
+  const entry = resolvedEntry ?? initialEntry;
   const [title, setTitle] = useState(entry.title);
   const [items, setItems] = useState<Message[]>([]);
   const [state, setState] = useState<State>({ busy: false, questions: [] });
@@ -174,17 +178,25 @@ function Chat({
     let source: EventSource | undefined;
     let opening: AbortController | undefined;
     let timer: number;
+    let initialTimer: number;
+    let appliedVersion: number | undefined;
+    let start = 0;
+    let previousState: State | undefined;
     let failures = 0;
     let lastEvent = 0;
     const lifetime = new AbortController();
     let pageRequest: AbortController | undefined;
+    let changeDuringPage = Infinity;
     let historyRequest: AbortController | undefined;
     let history: ConversationHistory | undefined;
     let liveId: string | undefined;
     let receivedState = false;
     function path(cursor?: string) {
-      const query = new URLSearchParams({ selected: id });
-      if (cursor) query.set('cursor', cursor);
+      const query = new URLSearchParams({ selected: id, window: '1' });
+      if (cursor) {
+        query.set('cursor', cursor);
+        if (appliedVersion !== undefined) query.set('version', String(appliedVersion));
+      }
       return 'history?' + query;
     }
     async function refreshHistory(signal: AbortSignal) {
@@ -196,12 +208,23 @@ function Chat({
       setPaging(false);
       try {
         const page = await api<ConversationHistory>(path(), undefined,
-          AbortSignal.any([cancel, AbortSignal.timeout(30000)]));
+          AbortSignal.any([cancel, AbortSignal.timeout(60000)]));
         if (cancel.aborted) return;
         history = page;
+        setResolvedEntry(page.entry);
+        onEntry?.(page.entry);
+        if (page.version !== undefined) {
+          appliedVersion = page.version;
+          start = page.start ?? 0;
+          liveId = page.liveId;
+          messages = page.items;
+          clearTimeout(typing);
+          typing = undefined;
+          setItems(messages);
+        }
         if (page.entry.title) setTitle(page.entry.title);
         setOlder(!!page.next);
-        if (typing === undefined) draw();
+        if (page.version === undefined && typing === undefined) draw();
       } catch (error) {
         if (!cancel.aborted) throw error;
       } finally {
@@ -209,6 +232,7 @@ function Chat({
       }
     }
     function render(live: Message[]) {
+      if (appliedVersion !== undefined) { setItems(live); return; }
       if (!history || (receivedState && liveId !== history.liveId)) return;
       setItems([...history.items, ...live]);
     }
@@ -217,18 +241,30 @@ function Chat({
       const previous = history;
       const request = new AbortController();
       pageRequest = request;
+      changeDuringPage = Infinity;
       setPaging(true);
       setError('');
       try {
         const page = await api<ConversationHistory>(path(previous.next), undefined,
-          AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(30000)]));
+          AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(60000)]));
         if (request.signal.aborted || lifetime.signal.aborted || previous !== history) return;
+        if (page.version !== undefined && (page.liveId !== liveId || changeDuringPage < start ||
+          page.start === undefined || page.start + page.items.length !== start)) {
+          setError('对话正在更新，请重试加载更早的消息');
+          return;
+        }
         const element = scroll.current;
         if (element) {
           restoreScroll.current = { height: element.scrollHeight, top: element.scrollTop };
           sticky.current = false;
         }
-        history = { ...previous, items: [...page.items, ...previous.items], next: page.next };
+        if (page.version !== undefined) {
+          start = page.start!;
+          messages = [...page.items, ...messages];
+          history = { ...previous, next: page.next };
+        } else {
+          history = { ...previous, items: [...page.items, ...previous.items], next: page.next };
+        }
         setOlder(!!page.next);
         if (typing === undefined) draw();
       } catch (e) {
@@ -296,6 +332,7 @@ function Chat({
     }
     function stop() {
       clearTimeout(timer);
+      clearTimeout(initialTimer);
       opening?.abort();
       historyRequest?.abort();
       opening = undefined;
@@ -321,12 +358,20 @@ function Chat({
       const request = new AbortController();
       opening = request;
       try {
-        receivedState = false;
-        messages = [];
-        await refreshHistory(request.signal);
+        if (appliedVersion === undefined) {
+          receivedState = false;
+          messages = [];
+          await refreshHistory(request.signal);
+        }
         if (request.signal.aborted) return;
         opening = undefined;
-        const stream = new EventSource('/api/events?id=' + id);
+        const query = new URLSearchParams({ id });
+        if (appliedVersion !== undefined) {
+          query.set('version', String(appliedVersion));
+          query.set('start', String(start));
+          if (liveId) query.set('liveId', liveId);
+        }
+        const stream = new EventSource('/api/events?' + query);
         source = stream;
         // The server sends a heartbeat every 15s, including during model inference.
         function alive() {
@@ -335,32 +380,47 @@ function Chat({
           clearTimeout(timer);
           timer = window.setTimeout(retry, 40000);
         }
-        timer = window.setTimeout(retry, 10000);
+        initialTimer = window.setTimeout(retry, 60000);
         stream.addEventListener('ping', alive);
         stream.onmessage = (e) => {
           if (source !== stream) return;
           alive();
+          let data: EventData;
+          try { data = JSON.parse(e.data); }
+          catch { retry('无法解析对话更新，请重试'); return; }
+          if (data.resync || (appliedVersion !== undefined &&
+              (data.liveId !== liveId || data.version === undefined || data.from > start + messages.length))) {
+            appliedVersion = undefined;
+            retry();
+            return;
+          }
+          clearTimeout(initialTimer);
           failures = 0;
-          const data: EventData = JSON.parse(e.data);
           if (data.title) setTitle(data.title);
           setState(data.state);
           setStatus('');
           if (data.liveId) setNativeSession('');
           liveId = data.liveId;
           receivedState = true;
-          updateMessages(data);
-          if (data.reset && history?.liveId !== liveId) {
+          if (appliedVersion !== undefined && data.version !== undefined) {
+            if (data.version >= appliedVersion) {
+              if (data.version > appliedVersion && pageRequest)
+                changeDuringPage = Math.min(changeDuringPage, data.from);
+              appliedVersion = data.version;
+              updateMessages({ ...data, from: Math.max(0, data.from - start),
+                items: data.items.slice(Math.max(0, start - data.from)) });
+            }
+          } else {
+            updateMessages(data);
+          }
+          if (appliedVersion === undefined && data.reset && history?.liveId !== liveId) {
             void refreshHistory(lifetime.signal).catch((error) => {
               if (!lifetime.signal.aborted) setError((error as Error).message);
             });
           }
-          if (
-            data.reset ||
-            data.state.questions.length ||
-            data.items.length === 0 ||
-            !data.state.busy
-          )
+          if (previousState && (previousState.busy !== data.state.busy || previousState.released !== data.state.released))
             onChange();
+          previousState = data.state;
         };
         stream.onerror = () => {
           if (source === stream) retry();
@@ -458,7 +518,7 @@ function Chat({
           <span>/</span>
           <strong>{title || '新对话'}</strong>
         </div>
-        <Preview ref={preview} target={entry.target} capabilities={capabilities} />
+        {entry.target && <Preview ref={preview} target={entry.target} capabilities={capabilities} />}
         {state.canRelease && !status && (
           <button className="icon" aria-label="释放给原生客户端" title="释放给原生客户端"
             disabled={releasing} onClick={() => void release()}>
@@ -549,14 +609,14 @@ function Chat({
         {nativeSession && <small>在设备上打开 <code>{entry.agent.includes('codex')
           ? 'codex resume ' + nativeSession : nativeSession}</code></small>}
         {(error || (state.error && !state.released)) && <div role="alert">{error || state.error}</div>}
-        <Composer
+        {entry.target && <Composer
           entry={entry}
           state={state}
           status={releasing ? '正在释放会话…' : status}
           drawer={drawer}
           bottom={bottom}
           onChange={onChange}
-        />
+        />}
         <div className="composer-meta">
           <span>
             <Folder />
@@ -568,8 +628,18 @@ function Chat({
     </section>
   );
 }
+const emptyHome: Home = {
+  sessions: [], more: false, projects: [], discoveryError: false,
+  features: { devices: false, login: false },
+};
+function directChatDevice(id: string) {
+  const params = new URLSearchParams(location.search);
+  if (params.has('pair') || params.has('file')) return undefined;
+  return /^s\/([\w.-]{1,64})\/[\w.-]{1,64}\/[^/]+$/.exec(id)?.[1];
+}
 function App() {
-  const [home, setHome] = useState<Home | null>();
+  const [homeResponse, setHome] = useState<Home | null>();
+  const signedOut = useRef(false);
   const [target, pick] = useState('');
   const [agent, choose] = useState('');
   const [projectTab, setProjectTab] = useState<'active' | 'completed' | 'archived'>('active');
@@ -580,6 +650,7 @@ function App() {
   });
   const [query, search] = useState('');
   const [error, setError] = useState('');
+  const [homeError, setHomeError] = useState('');
   const [pending, setPending] = useState('');
   const [notice, setNotice] = useState('');
   const [navigation, setNavigation] = useState<NavigationPanel>();
@@ -587,7 +658,6 @@ function App() {
   const [switchError, setSwitchError] = useState('');
   const agentLookup = useRef<AbortController>(undefined);
   const agentTrigger = useRef<HTMLButtonElement>(null);
-  const shell = useMobileViewport(!!home);
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width:760px)').matches);
   useEffect(() => {
     const media = matchMedia('(max-width:760px)');
@@ -621,13 +691,19 @@ function App() {
   const [sync, setSync] = useState<{ target?: string; agent?: string }>();
   const limit = useRef(100);
   const timer = useRef<number>(0);
-  const generation = useRef(0);
+  const homeRequest = useRef<{ key: string; controller: AbortController; promise: Promise<void> }>(undefined);
   const page = route(hash);
+  const sessionDevice = directChatDevice(page.session);
+  const directSession = sessionDevice ? page.session : '';
+  const home = homeResponse ?? (homeResponse === undefined && directSession ? emptyHome : homeResponse);
+  const homeReady = !!homeResponse;
+  const shell = useMobileViewport(!!home);
   const entry =
     home?.sessions.find((s) => matchesSession(s, page.session)) ||
     (matchesSession(home?.selected, page.session) ? home?.selected : undefined) ||
-    (matchesSession(extra, page.session) ? extra : undefined);
-  const device = home?.features?.devices === false ? 'local' : entry ? deviceOf(entry.target) : page.device;
+    (matchesSession(extra, page.session) ? extra : undefined) ||
+    (directSession ? { id: directSession, target: '', cwd: '', agent: '', title: '', updated: 0 } : undefined);
+  const device = homeResponse?.features.devices === false ? 'local' : entry?.target ? deviceOf(entry.target) : sessionDevice || page.device;
   const activeDevice = useRef('');
   activeDevice.current = device;
   const devices = home?.features.devices ? agentDevices(home.projects) : [];
@@ -655,7 +731,7 @@ function App() {
         AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
       if (controller.signal.aborted || location.hash !== source) return;
       if (result.login) {
-        setHome(null);
+        window.dispatchEvent(new Event('signedout'));
         return;
       }
       if (result.recentError || !agentDevices(result.projects).some(([device, online]) => device === id && online))
@@ -700,22 +776,46 @@ function App() {
   useEffect(() => {
     document.title = device ? deviceName(device) + ' · CoCell' : 'CoCell';
   }, [device]);
+  function cancelHome() {
+    homeRequest.current?.controller.abort();
+    homeRequest.current = undefined;
+  }
   async function load() {
-    const g = ++generation.current;
-    try {
-      const current = route(location.hash.slice(1));
-      const params = new URLSearchParams({
-        view: 'agent',
-        device: current.device,
-        selected: current.session,
-        limit: String(limit.current),
-        sort: recentSort,
-      });
-      const h = await api<Home>('home?' + params);
-      if (g === generation.current) setHome(h.login ? null : h);
-    } catch (e) {
-      if (g === generation.current) setError((e as Error).message);
-    }
+    if (signedOut.current) return;
+    const source = location.hash;
+    const current = route(source.slice(1));
+    const sessionDevice = directChatDevice(current.session);
+    const params = new URLSearchParams({
+      view: 'agent',
+      device: sessionDevice ?? current.device,
+      selected: sessionDevice ? '' : current.session,
+      limit: String(limit.current),
+      sort: recentSort,
+    });
+    const key = 'home?' + params;
+    if (homeRequest.current?.key === key) return homeRequest.current.promise;
+    cancelHome();
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(35000)]);
+    const isCurrent = () => !controller.signal.aborted && !signedOut.current && location.hash === source;
+    const promise = (async () => {
+      try {
+        const h = await api<Home>(key, undefined, signal);
+        if (!isCurrent()) return;
+        if (h.login) {
+          window.dispatchEvent(new Event('signedout'));
+          return;
+        }
+        setHomeError('');
+        setHome(h);
+      } catch (error) {
+        if (isCurrent()) setHomeError((error as Error).message);
+      } finally {
+        if (homeRequest.current?.controller === controller) homeRequest.current = undefined;
+      }
+    })();
+    homeRequest.current = { key, controller, promise };
+    return promise;
   }
   const soon = () => {
     clearTimeout(timer.current);
@@ -726,16 +826,20 @@ function App() {
       cancelAgentLookup();
       showDrawer(false);
       setNavigation(undefined);
-      generation.current++;
+      signedOut.current = true;
+      cancelHome();
+      clearTimeout(timer.current);
       setHome(null);
       setExtra(undefined);
       setError('');
-      location.hash = '';
+      setHomeError('');
     };
     const nav = () => {
       showDrawer(false);
       cancelAgentLookup();
       setNavigation(undefined);
+      cancelHome();
+      clearTimeout(timer.current);
       const nextHash = location.hash.slice(1);
       const next = route(nextHash);
       setHash(nextHash);
@@ -752,20 +856,23 @@ function App() {
       }
       if (home !== null) void load();
       setError('');
+      setHomeError('');
       setNotice('');
     };
     window.addEventListener('signedout', logout);
     window.addEventListener('hashchange', nav);
-    if (home !== null) void load();
+    if (homeResponse !== null) void load();
     const id = setInterval(() => {
       if (!document.hidden && home !== null) void load();
     }, 12000);
     return () => {
       clearInterval(id);
+      clearTimeout(timer.current);
+      cancelHome();
       window.removeEventListener('signedout', logout);
       window.removeEventListener('hashchange', nav);
     };
-  }, [home === null, recentSort]);
+  }, [homeResponse === null, recentSort]);
   const all = (home?.projects || []).filter(
     (p) => deviceOf(p.target) === device && p.agents.length,
   );
@@ -814,6 +921,7 @@ function App() {
     return (
       <Login
         done={() => {
+          signedOut.current = false;
           setHome(undefined);
         }}
       />
@@ -821,13 +929,13 @@ function App() {
   if (!home)
     return (
       <main className="login">
-        {error && page.session ? (
+        {homeError && page.session ? (
           <div>
-            <p role="alert">{error}</p>
+            <p role="alert">{homeError}</p>
             <button onClick={load}>重试</button>
             <a href="/">返回对话</a>
           </div>
-        ) : error ? <button onClick={load}>加载失败，重试</button> : <LoaderCircle className="spin" />}
+        ) : homeError ? <button onClick={load}>加载失败，重试</button> : <LoaderCircle className="spin" />}
       </main>
     );
   const params = new URLSearchParams(location.search);
@@ -918,6 +1026,7 @@ function App() {
   const logout = () =>
     run('logout', async () => {
       await api('logout', {});
+      location.hash = '';
       window.dispatchEvent(new Event('signedout'));
     });
   const showNavigation = (panel?: NavigationPanel) => {
@@ -984,7 +1093,7 @@ function App() {
       {drawer && (
         <button className="shade" aria-label="收起导航" onClick={() => showDrawer(false)} />
       )}
-      <aside inert={modalOpen}>
+      {homeReady ? <aside inert={modalOpen}>
         <div className="top">
           <Brand />
           {drawer && (
@@ -1235,8 +1344,17 @@ function App() {
             ? '连接中断'
             : all.filter((p) => p.online).length + ' 个项目在线'}
         </div>
-      </aside>
-      {sync && (
+      </aside> : (
+        <aside>
+          <div className="top"><Brand /></div>
+          <div className="empty">
+            {homeError ? (
+              <><p role="alert">{homeError}</p><button onClick={load}>重新加载导航</button></>
+            ) : <p role="status">正在加载导航…</p>}
+          </div>
+        </aside>
+      )}
+      {homeReady && sync && (
         <HistorySync
           projects={all}
           target={sync.target}
@@ -1257,6 +1375,7 @@ function App() {
           capabilities={home.projects.find((p) => p.target === entry.target)?.capabilities}
           drawer={navOpen}
           entry={entry}
+          onEntry={setExtra}
           toggle={() => collapse((c) => !c)}
           onChange={soon}
         />
@@ -1367,9 +1486,9 @@ function App() {
           </div>
         </section>
       )}
-      {settingsPage}
-      {navigationBar}
-      {!inlineAgentPicker && agentPicker}
+      {homeReady && settingsPage}
+      {homeReady && navigationBar}
+      {homeReady && !inlineAgentPicker && agentPicker}
     </main>
   );
 }

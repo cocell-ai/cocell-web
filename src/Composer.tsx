@@ -1,18 +1,17 @@
 import { ComposerMenu, Suggestions, useSkills } from './ComposerMenu';
-import { ImageDraft, useAttachments } from './ComposerImage';
+import { ImageDrafts, useAttachments } from './ComposerImage';
 import { Settings } from './controls';
 import { X, ListPlus, FileText, Sparkles } from 'lucide-react';
 
 import { ArrowUp, LoaderCircle, Square } from 'lucide-react';
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
-import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
+import type { SessionConfigOption } from '@agentclientprotocol/sdk';
 import { api } from './api';
-import type { Entry, State } from '../shared';
+import type { Entry, ModelPreferences, State } from '../shared';
 import { deviceOf } from './AgentPicker';
 type Scope = Pick<Entry, 'target' | 'agent'>;
 type Options = SessionConfigOption[];
 type Load = (id?: string, value?: string) => Promise<Options>;
-type Initial = { configId: string; value: string };
 type Props = {
   entry: Scope & { id?: string };
   state: State;
@@ -20,8 +19,6 @@ type Props = {
   status: string;
   onChange?: () => void;
   bottom?: () => void;
-  loadDraft?: Load;
-  initial?: () => Initial[];
   created?: (entry: Entry) => void;
 };
 export function Composer({
@@ -31,8 +28,6 @@ export function Composer({
   status,
   bottom,
   onChange,
-  initial,
-  loadDraft,
   created,
 }: Props) {
   const { id } = entry;
@@ -45,9 +40,7 @@ export function Composer({
     };
   }, []);
   const settings: Load = async (configId, value) => {
-    const options = loadDraft
-      ? await loadDraft(configId, value)
-      : await api<Options>('options', { id, configId, value });
+    const options = await api<Options>('options', { id, configId, value });
     if (configId) remember(entry, options, configId);
     return options;
   };
@@ -68,27 +61,27 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const [changing, setChanging] = useState(false);
   const attachments = useAttachments(!!state.image, !!state.embeddedContext, drawer, sending);
-  const { image, file, reading, notice, area, clear, removeFile } = attachments;
+  const { images, file, reading, notice, area, clear, removeAt, removeFile } = attachments;
   const picker = useSkills(entry, state.skillsVersion, area, draft, setDraft);
   const text = [...picker.selected, draft.trim()].filter(Boolean).join(' ');
-  const hasAttachment = !!(image || file);
+  const hasAttachment = !!(images.length || file);
   const cannotSend =
     (!text && !hasAttachment) ||
-    (!!image && !state.image) ||
+    (!!images.length && !state.image) ||
     (!!file && !state.embeddedContext) ||
     sending ||
     reading ||
     changing ||
     !!status ||
-    !!(state.busy && (hasAttachment || (state.queued && !state.steerTurn)));
+    !!(state.busy && (hasAttachment || state.queued));
   useLayoutEffect(() => {
     const el = area.current;
     if (!el || CSS.supports('field-sizing', 'content')) return;
     el.style.height = 'auto';
     el.style.height = el.scrollHeight + 'px';
   }, [area, draft]);
-  async function send(afterTurn = false) {
-    if (cannotSend || (afterTurn && state.queued)) return;
+  async function send() {
+    if (cannotSend) return;
     setSending(true);
     setError('');
     try {
@@ -98,20 +91,18 @@ export function Composer({
           target: entry.target,
           agent: entry.agent,
           text,
-          image: image || undefined,
+          images: images.length ? images : undefined,
           file,
-          configOptions: initial?.(),
+          preferences: preferences(entry),
         });
         try {
           if (localStorage.getItem(draftKey) === draft) localStorage.removeItem(draftKey);
         } catch {}
         if (mounted.current && source === location.hash) created?.(result);
-      } else if (state.busy && state.steerTurn && !afterTurn) {
-        await api('steer', { id, text, turn: state.steerTurn });
       } else if (state.busy) {
         await api('queue', { id, text });
       } else {
-        await api('send', { id, text, image: image || undefined, file });
+        await api('send', { id, text, images: images.length ? images : undefined, file });
       }
       clear();
       removeFile();
@@ -177,7 +168,9 @@ export function Composer({
             )}
           </div>
         )}
-        {image && <ImageDraft image={image} clear={clear} sending={sending} />}
+        {images.length > 0 && (
+          <ImageDrafts images={images} removeAt={removeAt} sending={sending} />
+        )}
         {reading && (
           <div className="image-note" role="status">
             正在读取附件…
@@ -195,8 +188,8 @@ export function Composer({
           readOnly={!id && sending}
           value={draft}
           placeholder={
-            state.steerTurn ? '输入消息插入当前轮次…' : state.busy ? '输入下一条消息…' :
-              image ? '说说你想了解什么…' : '描述任务或提出问题…'
+            state.busy ? '输入下一条消息…' :
+              images.length ? '说说你想了解什么…' : '描述任务或提出问题…'
           }
           aria-label="消息"
           onChange={(e) => picker.change(e.target)}
@@ -224,7 +217,7 @@ export function Composer({
             disabled={sending || reading || !!status}
           />
           <div className="grow" />
-          {!status && (id || loadDraft) && (
+          {!status && id && (
             <Settings disabled={state.busy || sending} onBusyChange={setChanging} load={settings} />
           )}
           {state.busy && text && !state.queued && (
@@ -233,15 +226,9 @@ export function Composer({
               disabled={cannotSend}
               aria-label="排队发送"
               title="本轮完成后发送"
-              onClick={() => void send(true)}
+              onClick={() => void send()}
             >
               <ListPlus />
-            </button>
-          )}
-          {state.steerTurn && text && (
-            <button className="icon primary" aria-label="插入当前轮次" title="插入当前轮次"
-              disabled={cannotSend} onClick={() => void send()}>
-              <ArrowUp />
             </button>
           )}
           {state.busy ? (
@@ -270,7 +257,7 @@ function preference(o: SessionConfigOption) {
   if (o.category === 'model' || o.id === 'model') return 'model';
   if (o.category === 'thought_level' || o.id === 'reasoning_effort') return 'effort';
 }
-function preferences(scope: Scope): { model?: string; effort?: string } {
+function preferences(scope: Scope): ModelPreferences {
   try {
     const data = JSON.parse(localStorage.getItem(preferenceKey(scope)) || '{}');
     return { model: data.model, effort: data.effort };
@@ -291,7 +278,7 @@ function remember(scope: Scope, options: Options, configId: string) {
   } catch {}
 }
 
-type DraftInfo = { image?: boolean; embeddedContext?: boolean; options: Options };
+type DraftInfo = { image?: boolean; embeddedContext?: boolean };
 export function FirstMessage({
   target,
   agent,
@@ -300,7 +287,6 @@ export function FirstMessage({
 }: Scope & { drawer: boolean; created: (entry: Entry) => void }) {
   const [info, setInfo] = useState<DraftInfo>();
   const [warning, warn] = useState('');
-  const selected = useRef(new Map<string, string>());
   useEffect(() => {
     const controller = new AbortController();
     void api<DraftInfo>(
@@ -310,42 +296,16 @@ export function FirstMessage({
     )
       .then((info) => {
         if (controller.signal.aborted) return;
-        const values = preferences({ target, agent });
-        for (const o of info.options) {
-          const key = preference(o);
-          const value = key && values[key];
-          if (o.type !== 'select' || !value) continue;
-          const valid = o.options.some((group) =>
-            ('options' in group ? group.options : [group]).some((v) => v.value === value),
-          );
-          if (valid) selected.current.set(o.id, value);
-          else warn('上次选择的模型或思考强度不可用，将使用可用默认值。');
-        }
         setInfo(info);
       })
       .catch(() => {
         if (controller.signal.aborted) return;
-        warn('无法预读设置，发送时使用 Agent 默认值。');
-        setInfo({ options: [] });
+        warn('无法读取 Agent 能力，请重试连接。');
+        setInfo({});
       });
     return () => controller.abort();
   }, [target, agent]);
 
-  const load: Load = async (id, value) => {
-    if (id && value !== undefined) selected.current.set(id, value);
-    return (info?.options ?? []).map((o) =>
-      o.type === 'select'
-        ? { ...o, currentValue: selected.current.get(o.id) ?? o.currentValue }
-        : o,
-    );
-  };
-  function initial() {
-    const entries = [...selected.current].map(([configId, value]) => ({ configId, value }));
-    const model = info?.options.find((o) => preference(o) === 'model');
-    return entries.sort(
-      (a, b) => Number(b.configId === model?.id) - Number(a.configId === model?.id),
-    );
-  }
   return (
     <div className="first-message">
       {!info && <small role="status">正在读取对话设置…</small>}
@@ -361,8 +321,6 @@ export function FirstMessage({
           embeddedContext: info?.embeddedContext,
         }}
         created={created}
-        initial={initial}
-        loadDraft={info?.options.length ? load : undefined}
       />
     </div>
   );

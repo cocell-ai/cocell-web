@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import type { TextAttachment } from '../shared';
+import { imageLimit, type TextAttachment } from '../shared';
 import { picture } from './controls';
 
 function pastedImages(data: DataTransfer) {
-  const images = Array.from(data.files).filter((f) => f.type.startsWith('image/'));
-  if (images.length) return images;
+  const files = Array.from(data.files).filter((f) => f.type.startsWith('image/'));
+  if (files.length) return files;
   return Array.from(data.items)
     .filter((i) => i.type.startsWith('image/'))
     .map((i) => i.getAsFile())
@@ -19,22 +19,29 @@ export function useAttachments(
   sending: boolean,
 ) {
   const [file, setFile] = useState<TextAttachment>();
-  const [image, setImage] = useState('');
+  const [images, setImages] = useState<string[]>([]);
   const [reading, setReading] = useState(false);
   const [notice, warn] = useState('');
   const area = useRef<HTMLTextAreaElement>(null);
   const pending = useRef(false);
+  const imagesRef = useRef<string[]>([]);
+  function apply(next: string[]) {
+    imagesRef.current = next;
+    setImages(next);
+  }
 
   function clear() {
-    setImage('');
+    apply([]);
     warn('');
+  }
+  function removeAt(index: number) {
+    apply(imagesRef.current.filter((_, i) => i !== index));
   }
   function removeFile() {
     setFile(undefined);
     warn('');
   }
-  async function addFile(input: File) {
-    if (input.type.startsWith('image/')) return add(async () => input);
+  async function addTextFile(input: File) {
     if (pending.current || sending) return;
     if (!files) return warn('当前对话不支持文本附件');
     if (file) return warn('请先移除已有文件');
@@ -53,32 +60,41 @@ export function useAttachments(
       setReading(false);
     }
   }
-  function drop(e: React.DragEvent) {
-    if (!e.dataTransfer.types.includes('Files')) return;
-    e.preventDefault();
-    if (e.dataTransfer.files.length !== 1) return warn('请每次拖入一个文件');
-    void addFile(e.dataTransfer.files[0]);
-  }
-  async function add(source: () => Promise<Blob>) {
+  async function addImages(inputs: File[]) {
+    if (!inputs.length) return;
     if (pending.current || sending) return;
     if (!enabled) return warn('当前对话暂时无法添加图片');
-    if (image) return warn('每条消息只能添加一张图片，请先移除已有图片');
+    const room = imageLimit - imagesRef.current.length;
+    if (inputs.length > room) return warn('每条消息最多添加 ' + imageLimit + ' 张图片');
     pending.current = true;
     setReading(true);
     warn('');
     try {
-      const file = await source();
-      setImage(await picture(file));
+      for (const input of inputs) {
+        const url = await picture(input);
+        apply([...imagesRef.current, url]);
+      }
       if (matchMedia('(pointer:fine)').matches && document.activeElement === document.body)
         area.current?.focus({ preventScroll: true });
+      return true;
     } catch (e) {
-      warn(
-        e instanceof DOMException ? '无法读取图片，请换一张重试' : (e as Error).message,
-      );
+      warn(e instanceof DOMException ? '无法读取图片，请换一张重试' : (e as Error).message);
     } finally {
       pending.current = false;
       setReading(false);
     }
+  }
+  function drop(e: React.DragEvent) {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    void addFiles(Array.from(e.dataTransfer.files));
+  }
+  async function addFiles(dropped: File[]) {
+    const images = dropped.filter((f) => f.type.startsWith('image/'));
+    const texts = dropped.filter((f) => !f.type.startsWith('image/'));
+    if (texts.length > 1) return warn('每次只能添加一个文本文件');
+    if (images.length && !(await addImages(images))) return;
+    if (texts.length === 1) await addTextFile(texts[0]);
   }
   useEffect(() => {
     function paste(e: ClipboardEvent) {
@@ -98,40 +114,50 @@ export function useAttachments(
       const files = pastedImages(e.clipboardData);
       if (!files.length) return;
       e.preventDefault();
-      if (files.length > 1) return warn('每条消息只能添加一张图片');
-      void add(async () => files[0]);
+      void addImages(files);
     }
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
-  }, [drawer, enabled, sending, image]);
-  return { image, file, reading, notice, area, clear, removeFile, addFile, drop };
+  }, [drawer, enabled, sending]);
+  return { images, file, reading, notice, area, clear, removeAt, removeFile, addFiles, drop };
 }
 
-export function ImageDraft({
-  image,
-  clear,
+export function ImageDrafts({
+  images,
+  removeAt,
   sending,
 }: {
-  image: string;
-  clear: () => void;
+  images: string[];
+  removeAt: (index: number) => void;
   sending: boolean;
 }) {
   const viewer = useRef<HTMLDialogElement>(null);
+  const [preview, setPreview] = useState('');
   return (
     <div className="image-draft">
-      <button aria-label="预览图片" onClick={() => viewer.current?.showModal()}>
-        <img src={image} alt="待发送图片" />
-      </button>
-      <button
-        className="icon remove-image"
-        aria-label="移除图片"
-        disabled={sending}
-        onClick={clear}
-      >
-        <X />
-      </button>
+      {images.map((image, i) => (
+        <span key={image.slice(-32) + i} className="image-thumb">
+          <button
+            aria-label={'预览图片 ' + (i + 1)}
+            onClick={() => {
+              setPreview(image);
+              viewer.current?.showModal();
+            }}
+          >
+            <img src={image} alt="待发送图片" />
+          </button>
+          <button
+            className="icon remove-image"
+            aria-label={'移除图片 ' + (i + 1)}
+            disabled={sending}
+            onClick={() => removeAt(i)}
+          >
+            <X />
+          </button>
+        </span>
+      ))}
       <dialog ref={viewer} aria-label="图片预览" onClick={() => viewer.current?.close()}>
-        <img src={image} alt="图片预览" />
+        {preview && <img src={preview} alt="图片预览" />}
         <button className="icon" aria-label="关闭预览">
           <X />
         </button>

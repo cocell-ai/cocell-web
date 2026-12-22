@@ -1,18 +1,22 @@
-import { listDeviceProjects, listDevices } from '@cocell/cli/api';
+import { listDeviceProjects } from '@cocell/cli/api';
+import { acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
 import { connectorSocket } from './chat-socket.ts';
 
 export const executionDevice = process.env.COCELL_CHAT_DEVICE ?? 'local';
 export const executionSocket = executionDevice === 'local' ? connectorSocket : undefined;
-const isAgent = (command: string) => /^(?:acp|[\w.-]+-acp)$/.test(command);
-let projectsByName = new Map<string, { cwd: string; online: boolean; active: boolean; agents: string[] }>();
+let endpointsByProject = acpProjects();
+let projectsByName = new Map<string, { cwd: string; online: boolean; active: boolean }>();
 export let discoveryError = true;
-let agents: string[] = [];
-export function configuredAgents() { return agents; }
+export function agentProjects() {
+  return [...endpointsByProject].flatMap(([target, agents]) =>
+    projectAt(target)?.online ? [{ target, agents }] : []);
+}
 let refreshing: Promise<void> | undefined;
 
 export function projectAt(target: string) {
   if (discoveryError || !/^[\w.-]{1,64}\/[\w.-]{1,64}$/.test(target)) return;
-  return projectsByName.get(target.split('/')[1]);
+  const project = projectsByName.get(target.split('/')[1]);
+  return project && { ...project, agents: endpointsByProject.get(target) ?? [] };
 }
 
 export function recentProjects(device: string) {
@@ -27,16 +31,14 @@ export function refreshProjects() {
 
 async function discover() {
   try {
-    const [items, devices] = await Promise.all([
-      listDeviceProjects(executionDevice, executionSocket), listDevices(executionSocket),
+    const [items] = await Promise.all([
+      listDeviceProjects(executionDevice, executionSocket), refreshAcpEndpoints(),
     ]);
-    const device = devices.find((item) => item.id === executionDevice && item.online);
+    endpointsByProject = acpProjects();
     const readable = new Set(items.filter((item) => item.online &&
       (!item.lifecycle || item.lifecycle.status === 'active' || item.lifecycle.status === 'completed')));
-    // Older Core deployments enumerate device commands through the readable projects.
-    agents = (device?.commands ?? [...new Set([...readable].flatMap((item) => item.commands))]).filter(isAgent);
     projectsByName = new Map(items.map((item) => [item.project, {
-      cwd: item.cwd, online: readable.has(item), active: item.online && (!item.lifecycle || item.lifecycle.status === 'active'), agents,
+      cwd: item.cwd, online: readable.has(item), active: item.online && (!item.lifecycle || item.lifecycle.status === 'active'),
     }]));
     discoveryError = false;
   } catch {

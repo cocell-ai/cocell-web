@@ -280,7 +280,7 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
               {copied ? '已复制' : '复制令牌'}
             </button>
             <p>在目标设备运行以下命令，按提示输入令牌。</p>
-            <code>cocell connect --server &lt;Server URL&gt; --token -</code>
+            <code>cocell connector --server &lt;Server URL&gt; --token -</code>
             <div className="dialog-actions">
               <button className="primary" onClick={close}>
                 已保存，关闭

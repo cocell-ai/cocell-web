@@ -1,10 +1,10 @@
 import { listDeviceProjects, listDevices, listProjects, type ProjectInfo } from '@cocell/cli/api';
 import type { Project } from '../shared.ts';
 import { localMode, socketPath } from './mode.ts';
+import { chatJSON, hasChatEndpoint } from './chat-client.ts';
 
-const isAgent = (command: string) => /^(?:acp|[\w.-]+-acp)$/.test(command);
 let catalog = new Map<string, ProjectInfo>();
-let deviceAgents = new Map<string, string[]>();
+let projectAgents = new Map<string, string[]>();
 export function hasCommand(target: string, command: string) {
   const item = catalog.get(target);
   return !!item?.online && !discoveryError && item.commands.includes(command);
@@ -22,21 +22,22 @@ async function discover() {
       localMode ? listDeviceProjects('local', socketPath) : listProjects(),
       listDevices(socketPath),
     ]);
+    const projects = new Map(items.map((item) => [item.device + '/' + item.project, item]));
     const agents = new Map<string, string[]>();
-    const legacy = new Map<string, Set<string>>();
-    for (const item of items) {
-      const status = item.lifecycle?.status ?? 'active';
-      if (!item.online || (status !== 'active' && status !== 'completed')) continue;
-      const commands = legacy.get(item.device) ?? new Set<string>();
-      for (const command of item.commands) if (isAgent(command)) commands.add(command);
-      legacy.set(item.device, commands);
-    }
-    for (const device of devices) {
-      if (device.online)
-        agents.set(device.id, device.commands?.filter(isAgent) ?? [...(legacy.get(device.id) ?? [])]);
-    }
-    catalog = new Map(items.map((item) => [item.device + '/' + item.project, item]));
-    deviceAgents = agents;
+    await Promise.all(devices.filter((device) => device.online && hasChatEndpoint(device.id)).map(async (device) => {
+      try {
+        const response = await chatJSON<{ projects: { target: string; agents: string[] }[] }>(
+          device.id, '/agent-projects', undefined, AbortSignal.timeout(2500), 2500);
+        for (const { target, agents: configured } of response.projects) {
+          if (target.startsWith(device.id + '/') && projects.has(target))
+            agents.set(target, configured.filter((name) => /^[\w.-]{1,64}$/.test(name) && name !== '.' && name !== '..'));
+        }
+      } catch {
+        // A missing chat endpoint does not invalidate the CoCell project catalog.
+      }
+    }));
+    catalog = projects;
+    projectAgents = agents;
     discoveryError = false;
   } catch {
     if (!discoveryError || !catalog.size) console.warn('CoCell project discovery unavailable');
@@ -49,7 +50,7 @@ export function projects(): Project[] {
     return {
       target,
       cwd: p.cwd,
-      agents: deviceAgents.get(p.device) ?? [],
+      agents: projectAgents.get(target) ?? [],
       connected: !discoveryError && p.online,
       online: !discoveryError && p.online && (status === 'active' || status === 'completed'),
       status,

@@ -1,6 +1,9 @@
 import { isAbsolute, join } from 'node:path';
 import { api, daemonApi } from '@cocell/cli/api';
-import { runDir } from './chat-socket.ts';
+import { homedir } from 'node:os';
+
+const runDir = process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, 'cocell') :
+  join(homedir(), '.cocell', 'run');
 
 const mode = process.env.COCELL_WEB_MODE ?? 'collaborative';
 if (mode !== 'local' && mode !== 'collaborative') throw Error('Expected COCELL_WEB_MODE=local|collaborative');

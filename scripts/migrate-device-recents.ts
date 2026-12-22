@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
 import { chatAddress } from '../server/chat-address.ts';
-import { openDeviceRecents } from '../server/device-recents.ts';
+import { openDeviceRecents } from './import-recent-storage.ts';
 import type { NativeEntry } from '../server/sessions.ts';
 import { openDatabase } from '../server/storage.ts';
 

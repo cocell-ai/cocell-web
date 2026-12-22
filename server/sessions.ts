@@ -1,39 +1,38 @@
-import { createHmac, randomBytes } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readFileSync, writeFileSync, constants } from 'node:fs';
+import { openDeviceExec } from '@cocell/cli/api';
 import type { Entry, RecentSort } from '../shared.ts';
-import { chatAddress } from './chat-address.ts';
-import { openDeviceRecents } from './device-recents.ts';
+import { chatAddress, chatDevice } from './chat-address.ts';
+import { socketPath } from './mode.ts';
+import { Problem } from './problem.ts';
 
 export type NativeEntry = Entry & { sid: string; released?: boolean };
 const references = new Map<string, NativeEntry>();
-let storage: ReturnType<typeof openDeviceRecents> | undefined;
-const recents = () => storage ??= openDeviceRecents();
-export function closeRecents() { storage?.close(); }
+const writes = new Map<string, Promise<void>>();
 
-let key: Buffer;
-export function initializeAddresses(file: string) {
+async function recents<T>(device: string, operation: string, options: object, signal?: AbortSignal): Promise<T> {
+  const deadline = AbortSignal.timeout(5000);
+  const abort = signal ? AbortSignal.any([deadline, signal]) : deadline;
+  const command = openDeviceExec(device, 'cocell-recents', [operation, JSON.stringify(options)], abort, socketPath);
+  const output = async () => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for await (const chunk of command.stdout) {
+      if ((bytes += chunk.length) > 32 * 1024 * 1024) throw Error('Recent conversation response too large');
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString()) as T;
+  };
+  command.stderr.resume();
+  command.stdin.end();
   try {
-    writeFileSync(file, randomBytes(32), { flag: 'wx', mode: 0o600, flush: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-  }
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || stat.size !== 32)
-      throw Error('Use a private chat address key');
-    key = readFileSync(fd);
+    const [status, result] = await Promise.all([command.done, output()]);
+    if (status !== 0) throw Error('Connector rejected recent conversation request');
+    return result;
+  } catch {
+    throw new Problem(deadline.aborted ? '读取近期对话超时，请重试' : 'Connector 的近期对话不可用，请核对版本和设备状态',
+      deadline.aborted ? 504 : 503);
   } finally {
-    closeSync(fd);
+    command.close();
   }
-}
-
-function mac(value: string) {
-  return createHmac('sha256', key).update(value).digest();
-}
-
-export function chatSocketLockName(path: string) {
-  return '\0cocell-chat-' + mac('socket-startup\0' + path).toString('hex');
 }
 
 export function remember(input: Omit<NativeEntry, 'id'>) {
@@ -60,25 +59,39 @@ export function remember(input: Omit<NativeEntry, 'id'>) {
   return row;
 }
 
-export function entry(id: string) {
-  const stored = recents().find(id);
-  if (stored) return remember(stored);
+export async function entry(id: string, signal?: AbortSignal) {
+  const device = chatDevice(id);
+  if (!device) return;
+  const { row } = await recents<{row?: NativeEntry}>(device, 'find', { id }, signal);
+  if (row) return remember(row);
 }
 
-export function markOpened(row: NativeEntry) { recents().save(row); }
+export function markOpened(row: NativeEntry) {
+  const device = chatDevice(row.id);
+  if (!device) throw Error('Invalid conversation address');
+  const { id, target, cwd, agent, sid, title, created, updated } = row;
+  const write = (writes.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    await recents(device, 'save', { row: { id, target, cwd, agent, sid, title, created, updated } });
+  }).finally(() => {
+    if (writes.get(id) === write) writes.delete(id);
+  });
+  writes.set(id, write);
+  return write;
+}
 
 export function visible({ id, target, cwd, agent, title, created, updated }: NativeEntry): Entry {
   return { id, target, cwd, agent, title, created, updated };
 }
 
-export function recent(limit: number, projects: { target: string; cwd: string }[], sort: RecentSort) {
-  const size = Math.min(Math.max(1, Math.trunc(limit)), 4096);
-  return recents().list(projects, sort, size);
+export function recent(device: string, limit: number, sort: RecentSort, selected?: string, signal?: AbortSignal) {
+  return recents<{rows: NativeEntry[]; more: boolean; row?: NativeEntry}>(
+    device, 'list', { limit, sort, ...(selected && { selected }) }, signal);
 }
 
 export function change(row: NativeEntry, title: string, touch: boolean) {
-  row.title = title.trim().slice(0, 120) || row.title;
+  const next = title.trim().slice(0, 120) || row.title;
+  if (!touch && next === row.title) return;
+  row.title = next;
   if (touch) row.updated = Date.now();
-  try { recents().save(row); }
-  catch { console.warn('Could not update imported conversation activity'); }
+  void markOpened(row).catch(() => console.warn('Could not update imported conversation activity'));
 }

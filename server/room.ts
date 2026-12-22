@@ -15,7 +15,7 @@ import {
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
 import type { ConversationHistory, EventData, Question, Skill } from '../shared.ts';
-import { discoveryError, projectAt } from './device-catalog.ts';
+import { acpDiscoveryError, discoveryError, projectAt } from './catalog.ts';
 import { change, markOpened, remember, visible, type NativeEntry as Entry } from './sessions.ts';
 import { preparePrompt, promptParts, type FirstPrompt, type PromptInput } from './prompt.ts';
 import { transcriptPage, TranscriptVersions } from './transcript-window.ts';
@@ -240,7 +240,7 @@ export function importConversation(target: string, agent: string, sid: string) {
       if (session) {
         const row = remember({ target, cwd, agent, sid, title: (session.title || '').slice(0, 120),
           updated: Date.parse(session.updatedAt || '') || 0 });
-        markOpened(row);
+        await markOpened(row);
         return visible(row);
       }
       cursor = page.nextCursor || undefined;
@@ -308,7 +308,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
         if (option && supportsConfigValue(option, value) && option.currentValue !== value)
           await r.configure(configId, value);
       }
-      markOpened(r.entry);
+      await markOpened(r.entry);
       r.send(first);
     }
     if (worker.closed || r.closed) throw new Problem('Agent 已断开');
@@ -353,7 +353,7 @@ function acquire(target: string, agent: string) {
 }
 
 export function reconcileWorkers() {
-  if (discoveryError) return;
+  if (discoveryError || acpDiscoveryError) return;
   for (const room of rooms.values()) {
     const { target, cwd, agent } = room.entry;
     const project = projectAt(target);
@@ -366,9 +366,6 @@ export function reconcileWorkers() {
   }
 }
 
-export function closeWorkers() {
-  for (const worker of shared.values()) worker.close();
-}
 class Worker {
   conn: ClientConnection;
   ready: Promise<InitializeResponse>;

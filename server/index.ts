@@ -7,14 +7,16 @@ import { readFile, stat } from 'node:fs/promises';
 import { encodedJSON } from './response-encoding.ts';
 import { projects, refresh, discoveryError, acpDiscoveryError } from './catalog.ts';
 import { openDatabase, webLogins } from './storage.ts';
-import { core, localMode, webToken } from './mode.ts';
-import { chatDevice } from './chat-address.ts';
+import { chatOwner, core, localMode, webToken } from './mode.ts';
+import { chatDevice, targetDevice } from './chat-address.ts';
 import { assetEncoding, assetCacheControl, gzipCached } from './static-assets.ts';
-import { chatAction, chatEvents, chatHistory, recentPage } from './chat.ts';
-import { reconcileWorkers } from './room.ts';
-import { input, json, promptBodyLimit } from './chat-http.ts';
+import { chatAction, chatEvents, chatHistory, recentPage, refreshChat } from './chat.ts';
+import { deviceOwnsChat, deviceRecent, proxyChat } from './chat-proxy.ts';
+import { addressesSession, chatActions, input, json, promptBodyLimit, recentQuery } from './chat-http.ts';
 import { Problem } from './problem.ts';
-import { deviceWorkspaceScope, type RecentPage, type RecentSort } from '../shared.ts';
+import { deviceWorkspaceScope, type RecentPage } from '../shared.ts';
+
+if (chatOwner) throw Error('COCELL_CHAT_DEVICE is only for server/device-chat.ts');
 
 const hash = (s: string) => createHash('sha256').update(s).digest();
 const database = webToken || process.env.COCELL_WEB_DATABASE_URL ? openDatabase() : undefined;
@@ -22,13 +24,16 @@ const logins = webToken && database ? await webLogins(database, hash('cocell-web
 const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
 // Refresh the browser cookie on page visits. Server-side logins have no time limit.
 const cookieLifetime = 400 * 24 * 60 * 60;
-async function events(res: ServerResponse, id: string, query: URLSearchParams, signal: AbortSignal, login?: string, acceptEncoding?: string) {
+async function events(res: ServerResponse, device: string, id: string, query: URLSearchParams, signal: AbortSignal,
+  login?: string, acceptEncoding?: string) {
   const authorization = new AbortController();
   const checkLogin = logins && setInterval(async () => {
     if (logins && (!login || !(await logins.has(login).catch(() => false)))) authorization.abort();
   }, 15000);
   try {
-    await chatEvents(res, id, query, AbortSignal.any([signal, authorization.signal]), acceptEncoding);
+    const abort = AbortSignal.any([signal, authorization.signal]);
+    if (deviceOwnsChat(device)) return await proxyChat(res, device, '/api/events?' + query, abort, undefined, acceptEncoding);
+    await chatEvents(res, id, query, abort, acceptEncoding);
   } finally {
     clearInterval(checkLogin);
   }
@@ -49,20 +54,9 @@ function allowedTarget(target: unknown) {
   return !localMode || (typeof target === 'string' && /^local\/[\w.-]{1,64}$/.test(target));
 }
 
-function targetDevice(target: unknown) {
-  if (typeof target !== 'string') return;
-  const [device, project, extra] = target.split('/');
-  if (extra === undefined && /^[\w.-]{1,64}$/.test(device) &&
-      (project === deviceWorkspaceScope || /^[\w.-]{1,64}$/.test(project ?? '')) &&
-      (!localMode || device === 'local')) return device;
-}
-
 function allowedDevice(device: string | undefined): device is string {
   return !!device && (localMode ? device === 'local' : device !== 'local');
 }
-
-const chatActions = new Set(['new', 'draft', 'skills', 'history/list', 'open', 'options', 'queue', 'send',
-  'cancel', 'answer', 'release', 'resume']);
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (isPreview(req)) return preview(req, res);
@@ -82,10 +76,15 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       formSource() +
       "; frame-src 'self' blob:; img-src 'self' data: blob:; media-src 'self' blob:",
   );
-  if (path === '/apple-touch-icon.png' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const icon = await readFile(new URL('../dist/apple-touch-icon.png', import.meta.url));
-    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': icon.length });
-    res.end(icon);
+  const appFileType = path === '/manifest.webmanifest'
+    ? 'application/manifest+json'
+    : path === '/apple-touch-icon.png' || /^\/icons\/icon-(192|512)\.png$/.test(path)
+      ? 'image/png'
+      : undefined;
+  if (appFileType && (req.method === 'GET' || req.method === 'HEAD')) {
+    const bytes = await readFile(new URL('../dist' + path, import.meta.url));
+    res.writeHead(200, { 'Content-Type': appFileType, 'Content-Length': bytes.length });
+    res.end(bytes);
     return;
   }
   if (req.method === 'GET' && (path === '/' || /^\/assets\/[\w.-]+\.(js|css)$/.test(path))) {
@@ -161,20 +160,19 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === 'GET' && path === '/api/devices') return json(res, await core('devices'));
   if (req.method === 'GET' && path === '/api/home') {
-    if (discoveryError) await refreshWorkers();
+    if (discoveryError) await refreshChat();
     if (logins && session) setCookie(session);
-    const selected = url.searchParams.get('selected') || '';
+    const { selected, limit, sort } = recentQuery(url.searchParams);
     const device = selected ? chatDevice(selected) : localMode ? 'local' : url.searchParams.get('device') || '';
     if (selected && !allowedDevice(device)) throw new Problem('找不到此对话', 404);
     const catalog = projects();
     const scope = allowedDevice(device) && /^[\w.-]{1,64}$/.test(device);
-    const sort: RecentSort = url.searchParams.get('sort') === 'created' ? 'created' : 'updated';
-    const limit = Math.min(4096, Math.max(1, Math.trunc(Number(url.searchParams.get('limit')) || 100)));
     const online = localMode || catalog.some((project) => targetDevice(project.target) === device && project.connected);
     let page: RecentPage & { recentError?: boolean } = { sessions: [], more: false };
     if (scope && online) {
       try {
-        page = await recentPage(device, limit, sort, selected, caller.signal);
+        page = deviceOwnsChat(device) ? await deviceRecent(device, new URLSearchParams({ selected, limit: String(limit), sort }), caller.signal)
+          : await recentPage(device, limit, sort, selected, caller.signal);
       } catch (error) {
         if (selected) throw error;
         page.recentError = true;
@@ -187,21 +185,23 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const id = url.searchParams.get('id') || '';
     const device = chatDevice(id);
     if (!allowedDevice(device)) return json(res, {}, 404);
-    if (discoveryError) await refreshWorkers();
-    return events(res, id, url.searchParams, caller.signal, session ? digest(session) : undefined, req.headers['accept-encoding']);
+    if (discoveryError && !deviceOwnsChat(device)) await refreshChat();
+    return events(res, device, id, url.searchParams, caller.signal, session ? digest(session) : undefined, req.headers['accept-encoding']);
   }
   if (req.method === 'GET' && path === '/api/history') {
     const id = url.searchParams.get('selected') || '';
     const device = chatDevice(id);
     if (!allowedDevice(device)) return json(res, { error: '找不到对话' }, 404);
-    if (discoveryError) await refreshWorkers();
+    if (deviceOwnsChat(device))
+      return proxyChat(res, device, '/api/history?' + url.searchParams, caller.signal, undefined, req.headers['accept-encoding']);
+    if (discoveryError) await refreshChat();
     return encodedJSON(res, await chatHistory(id, url.searchParams, caller.signal), req.headers['accept-encoding']);
   }
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/api/send' || path === '/api/new' ? promptBodyLimit : undefined);
   const action = path.startsWith('/api/') ? path.slice(5) : '';
   if (b?.target !== undefined && !allowedTarget(b.target) &&
-      !(chatActions.has(action) && targetDevice(b.target))) return json(res, {}, 403);
+      !(chatActions.has(action) && allowedDevice(targetDevice(b.target)))) return json(res, {}, 403);
   const valid = (s: unknown): s is string =>
     typeof s === 'string' && /^[\w.-]{1,64}$/.test(s) && s !== '.' && s !== '..';
   if (path === '/api/device') {
@@ -253,10 +253,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     });
   }
   if (!chatActions.has(action)) return json(res, {}, 404);
-  const addressed = !['new', 'draft', 'history/list', 'open'].includes(action) && !(action === 'skills' && !b.id);
+  const addressed = addressesSession(action, b);
   const device = addressed ? chatDevice(b.id) : targetDevice(b.target);
   if (!allowedDevice(device))
     throw new Problem(addressed ? '找不到对话，请从原生对话列表重新打开' : '无效的项目');
+  if (deviceOwnsChat(device)) return proxyChat(res, device, '/api/' + action, caller.signal, b);
   return json(res, await chatAction(action, b, caller.signal));
 }
 const server = createServer((req, res) => {
@@ -295,12 +296,7 @@ server.on('upgrade', (req, socket, head) => {
   }
   else socket.destroy();
 });
-async function refreshWorkers() {
-  await refresh();
-  reconcileWorkers();
-}
-
 await startLocalPreview();
-void refreshWorkers();
-setInterval(() => void refreshWorkers(), 15000).unref();
+void refreshChat();
+setInterval(() => void refreshChat(), 15000).unref();
 server.listen(Number(process.env.PORT || 7320), localMode ? '127.0.0.1' : process.env.COCELL_WEB_BIND || '127.0.0.1');

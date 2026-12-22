@@ -1,6 +1,6 @@
 import { listDeviceProjects, listProjects, type ProjectInfo } from '@cocell/cli/api';
 import type { Project } from '../shared.ts';
-import { localMode, socketPath } from './mode.ts';
+import { chatOwner, localMode, socketPath } from './mode.ts';
 import { acpDeviceWorkspaces, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
 
 let catalog = new Map<string, ProjectInfo>();
@@ -22,9 +22,9 @@ async function discover() {
   try {
     const [items, routesAvailable] = await Promise.all([
       localMode ? listDeviceProjects('local', socketPath) : listProjects(),
-      refreshAcpEndpoints(socketPath),
+      refreshAcpEndpoints(socketPath, chatOwner),
     ]);
-    catalog = new Map(items.map((item) => [item.device + '/' + item.project, item]));
+    catalog = new Map(items.map((item) => [(chatOwner ?? item.device) + '/' + item.project, item]));
     projectAgents = acpProjects();
     deviceWorkspaces = acpDeviceWorkspaces();
     acpDiscoveryError = !routesAvailable;

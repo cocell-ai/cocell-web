@@ -1,11 +1,11 @@
 import { isAbsolute, join } from 'node:path';
 import { api, daemonApi } from '@cocell/cli/api';
-import { homedir } from 'node:os';
+import { runDir } from './chat-paths.mjs';
 
-const runDir = process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, 'cocell') :
-  join(homedir(), '.cocell', 'run');
-
-const mode = process.env.COCELL_WEB_MODE ?? 'collaborative';
+export const chatOwner = process.env.COCELL_CHAT_DEVICE;
+if (chatOwner !== undefined && !/^[\w-][\w.-]{0,63}$/.test(chatOwner))
+  throw Error('Invalid COCELL_CHAT_DEVICE');
+const mode = chatOwner === undefined ? process.env.COCELL_WEB_MODE ?? 'collaborative' : 'local';
 if (mode !== 'local' && mode !== 'collaborative') throw Error('Expected COCELL_WEB_MODE=local|collaborative');
 export const localMode = mode === 'local';
 export const webToken = localMode ? undefined : process.env.COCELL_WEB_TOKEN;

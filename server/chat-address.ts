@@ -1,4 +1,13 @@
+import { deviceWorkspaceScope } from '../shared.ts';
+
 const name = /^[\w.-]{1,64}$/;
+
+export function targetDevice(target: unknown) {
+  if (typeof target !== 'string') return;
+  const [device, project, extra] = target.split('/');
+  if (extra === undefined && name.test(device) &&
+      (project === deviceWorkspaceScope || name.test(project ?? ''))) return device;
+}
 
 export function agentRoute(agent: string) {
   switch (agent) {

@@ -67,15 +67,20 @@ export function gatewayEndpoints(routes: readonly AcpRoute[], base: string, toke
   return endpoints;
 }
 
-export async function refreshAcpEndpoints(socketPath?: string) {
+export async function refreshAcpEndpoints(socketPath?: string, chatOwner?: string) {
   try {
     const { routes } = socketPath ? await daemonApi<{ routes: AcpRoute[] }>(socketPath, 'acp') :
       await api<{ routes: AcpRoute[] }>('acp', 'GET', undefined, AbortSignal.timeout(2500));
     if (!Array.isArray(routes)) throw Error('Invalid CoCell ACP route catalog');
     // The Core API loads the standard CoCell credentials before making the request.
     if (socketPath) {
-      discovered = gatewayEndpoints(routes, 'ws://localhost');
-      for (const endpoint of discovered.values()) endpoint.socketPath = socketPath;
+      const local = gatewayEndpoints(routes, 'ws://localhost');
+      discovered = new Map();
+      for (const [key, endpoint] of local) {
+        if (chatOwner && !key.startsWith('local/')) continue;
+        endpoint.socketPath = socketPath;
+        discovered.set(chatOwner ? chatOwner + key.slice('local'.length) : key, endpoint);
+      }
     } else {
       discovered = gatewayEndpoints(routes, process.env.COCELL_URL ?? 'ws://127.0.0.1:7310',
         process.env.COCELL_DEVICE_TOKEN ?? process.env.COCELL_WEB_TOKEN ?? '',

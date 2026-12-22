@@ -3,7 +3,7 @@ LABEL org.opencontainers.image.source="https://github.com/cocell-ai/cocell-web"
 WORKDIR /app
 COPY --from=runtime --chown=1000:1000 /node_modules/ ./node_modules/
 COPY --chown=1000:1000 server ./server
-COPY --chown=1000:1000 host/cocell-codex-acp ./host/
+COPY --chown=1000:1000 host/ ./host/
 COPY --chown=1000:1000 scripts/import-sqlite.ts ./scripts/import-sqlite.ts
 COPY --chown=1000:1000 dist ./dist
 COPY --chown=1000:1000 package.json shared.ts ./

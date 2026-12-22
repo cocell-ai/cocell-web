@@ -4,6 +4,21 @@ import { Problem } from './problem.ts';
 // Four JPEG data URLs plus message, text attachment and JSON overhead.
 export const promptBodyLimit = 8 << 20;
 
+export const chatActions = new Set(['new', 'draft', 'skills', 'history/list', 'open', 'options', 'queue', 'send',
+  'cancel', 'answer', 'release', 'resume']);
+
+export function addressesSession(action: string, body: { id?: unknown }) {
+  return !['new', 'draft', 'history/list', 'open'].includes(action) && !(action === 'skills' && !body.id);
+}
+
+export function recentQuery(query: URLSearchParams) {
+  return {
+    selected: query.get('selected') || '',
+    sort: query.get('sort') === 'created' ? 'created' as const : 'updated' as const,
+    limit: Math.min(4096, Math.max(1, Math.trunc(Number(query.get('limit')) || 100))),
+  };
+}
+
 export function json(res: ServerResponse, data: unknown, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));

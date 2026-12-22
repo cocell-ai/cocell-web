@@ -6,7 +6,7 @@ import { AppSettings, MobileNavigation, type NavigationPanel } from './Navigatio
 import { useMobileViewport } from './useMobileViewport';
 import { deviceWorkspaceScope, localService } from '../shared.ts';
 import { Composer, FirstMessage } from './Composer';
-import { api } from './api';
+import { api, ApiError } from './api';
 import { X } from 'lucide-react';
 import { Preview, Browser, fileLocation, type PreviewLocation } from './preview';
 import { useState, useRef, useEffect, useLayoutEffect, type FormEvent } from 'react';
@@ -121,6 +121,7 @@ function Chat({
   entry: initialEntry,
   onChange,
   onEntry,
+  onMissing,
   drawer,
   toggle,
 }: {
@@ -128,6 +129,7 @@ function Chat({
   entry: Entry;
   onChange: () => void;
   onEntry?: (entry: Entry) => void;
+  onMissing?: (id: string) => boolean;
   drawer: boolean;
   toggle: () => void;
 }) {
@@ -138,6 +140,8 @@ function Chat({
   const [state, setState] = useState<State>({ busy: false, questions: [] });
   const [older, setOlder] = useState(false);
   const [paging, setPaging] = useState(false);
+  const [olderError, setOlderError] = useState('');
+  const olderTrigger = useRef<HTMLButtonElement>(null);
   const loadOlder = useRef<() => void>(null);
   const restoreScroll = useRef<{ height: number; top: number }>(undefined);
   const [status, setStatus] = useState('正在加载对话…');
@@ -206,6 +210,7 @@ function Chat({
       historyRequest = request;
       const cancel = AbortSignal.any([signal, request.signal]);
       setPaging(false);
+      setOlderError('');
       try {
         const page = await api<ConversationHistory>(path(), undefined,
           AbortSignal.any([cancel, AbortSignal.timeout(60000)]));
@@ -244,20 +249,23 @@ function Chat({
       pageRequest = request;
       changeDuringPage = Infinity;
       setPaging(true);
-      setError('');
+      setOlderError('');
       try {
         const page = await api<ConversationHistory>(path(previous.next), undefined,
           AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(60000)]));
         if (request.signal.aborted || lifetime.signal.aborted || previous !== history) return;
+        if (page.next && (!page.items.length || page.next === previous.next)) {
+          setOlderError('更早的消息暂时无法加载');
+          return;
+        }
         if (page.version !== undefined && (page.liveId !== liveId || changeDuringPage < start ||
           page.start === undefined || page.start + page.items.length !== start)) {
-          setError('对话正在更新，请重试加载更早的消息');
+          setOlderError('对话正在更新');
           return;
         }
         const element = scroll.current;
-        if (element) {
+        if (element && !sticky.current) {
           restoreScroll.current = { height: element.scrollHeight, top: element.scrollTop };
-          sticky.current = false;
         }
         if (page.version !== undefined) {
           start = page.start!;
@@ -267,9 +275,10 @@ function Chat({
           history = { ...previous, items: [...page.items, ...previous.items], next: page.next };
         }
         setOlder(!!page.next);
-        if (typing === undefined) draw();
+        clearTimeout(typing);
+        draw();
       } catch (e) {
-        if (!request.signal.aborted && !lifetime.signal.aborted) setError((e as Error).message);
+        if (!request.signal.aborted && !lifetime.signal.aborted) setOlderError((e as Error).message);
       } finally {
         if (pageRequest === request) {
           pageRequest = undefined;
@@ -427,7 +436,9 @@ function Chat({
           if (source === stream) retry();
         };
       } catch (e) {
-        if (!request.signal.aborted) retry((e as Error).message);
+        if (request.signal.aborted) return;
+        if (e instanceof ApiError && e.status === 404 && onMissing?.(id)) return;
+        retry((e as Error).message);
       }
     }
     function resume() {
@@ -495,6 +506,20 @@ function Chat({
       element.scrollTop = previous.top + element.scrollHeight - previous.height;
     } else if (sticky.current) bottom();
   }, [items, state]);
+  useEffect(() => {
+    const root = scroll.current;
+    const trigger = olderTrigger.current;
+    if (!older || !root || !trigger || paging || olderError || drawer || typeof IntersectionObserver === 'undefined')
+      return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadOlder.current?.();
+      },
+      { root, rootMargin: '160px 0px 0px' },
+    );
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [older, paging, olderError, drawer]);
   useLayoutEffect(() => {
     const element = scroll.current;
     const content = transcript.current;
@@ -579,10 +604,11 @@ function Chat({
             </div>
           )}
           {older && (
-            <button disabled={paging} onClick={() => loadOlder.current?.()}>
-              {paging ? '正在读取…' : '加载更早的消息'}
+            <button ref={olderTrigger} disabled={paging} onClick={() => loadOlder.current?.()}>
+              {paging ? '正在读取…' : olderError ? '重试加载更早的消息' : '加载更早的消息'}
             </button>
           )}
+          {older && olderError && <small role="alert">{olderError}</small>}
           <div className="acp-chat transcript">
             <Transcript items={items} pending={state.questions} groupActivity />
             {state.questions.map((q) => (
@@ -662,9 +688,28 @@ function directChatDevice(id: string) {
   if (params.has('pair') || params.has('file')) return undefined;
   return /^s\/([\w.-]{1,64})\/[\w.-]{1,64}\/[^/]+$/.exec(id)?.[1];
 }
-function App() {
+const lastConversationKey = 'cocell.last-conversation';
+
+function standaloneApp() {
+  return matchMedia('(display-mode: standalone)').matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+}
+
+function restoreLastConversation() {
+  if (location.pathname !== '/' || location.search || location.hash || !standaloneApp()) return;
+  try {
+    const id = localStorage.getItem(lastConversationKey);
+    if (!id || !directChatDevice(id)) return;
+    history.replaceState(history.state, '', '#' + id);
+    return id;
+  } catch {}
+}
+
+function App({ restoredConversation }: { restoredConversation?: string }) {
   const [homeResponse, setHome] = useState<Home | null>();
   const signedOut = useRef(false);
+  const restoring = useRef(restoredConversation);
+  const lastOpened = useRef('');
   const [target, pick] = useState('');
   const [agent, choose] = useState('');
   const [projectTab, setProjectTab] = useState<'active' | 'completed' | 'archived'>('active');
@@ -736,6 +781,26 @@ function App() {
   try { lastDevice = localStorage.getItem('cocell.last-device'); } catch {}
   const initialDevice = devices.find(([id, online]) => online && id === lastDevice)?.[0]
     ?? devices.find(([, online]) => online)?.[0];
+
+  function openedConversation(entry: Entry) {
+    if (signedOut.current || location.hash !== '#' + entry.id) return;
+    setExtra(entry);
+    restoring.current = undefined;
+    if (lastOpened.current === entry.id || !standaloneApp()) return;
+    lastOpened.current = entry.id;
+    try { localStorage.setItem(lastConversationKey, entry.id); } catch {}
+  }
+
+  function missingConversation(id: string) {
+    if (restoring.current !== id || location.hash !== '#' + id) return false;
+    restoring.current = undefined;
+    try {
+      if (localStorage.getItem(lastConversationKey) === id) localStorage.removeItem(lastConversationKey);
+    } catch {}
+    history.replaceState(history.state, '', '/');
+    window.dispatchEvent(new Event('hashchange'));
+    return true;
+  }
 
   function cancelAgentLookup() {
     agentLookup.current?.abort();
@@ -866,6 +931,8 @@ function App() {
       cancelHome();
       clearTimeout(timer.current);
       const nextHash = location.hash.slice(1);
+      if (nextHash !== restoring.current) restoring.current = undefined;
+      if (nextHash !== lastOpened.current) lastOpened.current = '';
       const next = route(nextHash);
       setHash(nextHash);
       setSync(undefined);
@@ -1055,6 +1122,7 @@ function App() {
   const logout = () =>
     run('logout', async () => {
       await api('logout', {});
+      try { localStorage.removeItem(lastConversationKey); } catch {}
       location.hash = '';
       window.dispatchEvent(new Event('signedout'));
     });
@@ -1404,7 +1472,8 @@ function App() {
           capabilities={home.projects.find((p) => p.target === entry.target)?.capabilities}
           drawer={navOpen}
           entry={entry}
-          onEntry={setExtra}
+          onEntry={openedConversation}
+          onMissing={missingConversation}
           toggle={() => collapse((c) => !c)}
           onChange={soon}
         />
@@ -1521,4 +1590,4 @@ function App() {
     </main>
   );
 }
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<App restoredConversation={restoreLastConversation()} />);

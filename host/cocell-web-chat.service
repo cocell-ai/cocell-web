@@ -1,0 +1,18 @@
+[Unit]
+Description=CoCell device chat
+BindsTo=cocell-connector.service
+PartOf=cocell-connector.service
+After=cocell-connector.service
+
+[Service]
+WorkingDirectory=%h/.local/share/cocell-web
+Environment=COCELL_CHAT_DEVICE=local
+Environment=COCELL_CHAT_NODE=node
+EnvironmentFile=-%h/.cocell/config/web-chat.env
+ExecStart=/usr/bin/env ${COCELL_CHAT_NODE} server/device-chat.ts
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=cocell-connector.service

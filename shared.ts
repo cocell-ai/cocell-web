@@ -47,6 +47,7 @@ export type State = {
   skillsVersion?: number;
   embeddedContext?: boolean;
   busy: boolean;
+  steering?: boolean;
   canRelease?: boolean;
   released?: boolean;
   image?: boolean;

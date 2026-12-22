@@ -139,7 +139,7 @@ export async function send(e: Entry, input: PromptInput) {
   if (e.released && !active(e.id)) throw new Problem('请先点击「在 Web 继续」', 409);
   const first = preparePrompt(input);
   const room = await resumeRoom(e, first);
-  room.send(first);
+  await room.submit(first);
   return room.entry;
 }
 
@@ -355,6 +355,26 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
 function deadline() {
   return { cancellationSignal: AbortSignal.timeout(30000), stopWaitingOnCancel: true };
 }
+
+function supportsSteering({ _meta, agentInfo }: InitializeResponse) {
+  const steering = _meta?.steering;
+  if (!steering || typeof steering !== 'object' || !('supported' in steering) || steering.supported !== true)
+    return false;
+  // The advertised capability alone does not guarantee support for promptRequired.
+  const version = /^(\d+)\.(\d+)\.\d+$/.exec(agentInfo?.version ?? '');
+  if (!version) return false;
+  const major = Number(version[1]);
+  const minor = Number(version[2]);
+  switch (agentInfo?.name) {
+    case '@agentclientprotocol/codex-acp':
+      return major > 2 || (major === 2 && minor >= 16);
+    case '@agentclientprotocol/claude-agent-acp':
+      return major > 0 || minor >= 109;
+    default:
+      return false;
+  }
+}
+
 const shared = new Map<string, Worker>();
 function acquire(target: string, agent: string) {
   const key = target + '/' + agent;
@@ -387,10 +407,15 @@ export function reconcileWorkers() {
   }
 }
 
+export function closeWorkers() {
+  for (const worker of shared.values()) worker.close();
+}
+
 class Worker {
   conn: ClientConnection;
   ready: Promise<InitializeResponse>;
   capabilities?: InitializeResponse['agentCapabilities'];
+  supportsSteering = false;
   sessions = new Map<string, Room>();
   private closingSessions = new Map<string, Promise<unknown>>();
   inFlight = 0;
@@ -463,6 +488,7 @@ class Worker {
     ).then((init) => {
       if (init.protocolVersion !== 1) throw new Problem('此 Agent 未协商 ACP v1', 501);
       this.capabilities = init.agentCapabilities;
+      this.supportsSteering = supportsSteering(init);
       return init;
     });
     this.ready.catch(() => this.close('Agent 初始化失败'));
@@ -520,13 +546,15 @@ export class Room {
     return this.worker.conn;
   }
   entry!: Entry;
-  private transcript = initialState;
+  private transcript = { items: initialState.items, turnStart: initialState.turnStart };
   get items() {
     return this.transcript.items;
   }
-  private apply(event: ChatEvent) {
+  private apply(event: ChatEvent, request?: Question) {
     const old = this.items;
-    this.transcript = reduceEvent(this.transcript, event);
+    const { items, turnStart } = reduceEvent({ ...initialState, ...this.transcript,
+      pending: request ? [request] : initialState.pending }, event);
+    this.transcript = { items, turnStart };
     if (old === this.items) return this.emit();
     let from = 0;
     while (from < old.length && old[from] === this.items[from]) from++;
@@ -540,9 +568,10 @@ export class Room {
   embeddedContext = false;
   closeSupported = false;
   private releasing = false;
+  private steering = false;
   get isReleasing() { return this.releasing; }
   get canRelease() {
-    return !this.closed && !this.busy && !this.pending.size && !this.changing && !this.queued && !this.releasing;
+    return !this.closed && !this.busy && !this.steering && !this.pending.size && !this.changing && !this.queued && !this.releasing;
   }
   skillsVersion = 0;
   skills: Skill[] = [];
@@ -552,7 +581,7 @@ export class Room {
   changing = false;
   async configure(configId: string, value: string) {
     const option = this.options.find((o) => o.id === configId);
-    if (this.busy || this.changing || this.releasing) throw new Problem('请等待当前操作完成');
+    if (this.busy || this.steering || this.changing || this.releasing) throw new Problem('请等待当前操作完成');
     if (!supportsConfigValue(option, value)) throw new Problem('这个选项不可用');
     this.changing = true;
     try {
@@ -584,7 +613,7 @@ export class Room {
           resolve(a);
         },
       });
-      this.apply(q);
+      this.emit();
     });
   }
   answer(id: string, a: Answer) {
@@ -602,9 +631,6 @@ export class Room {
     )
       return false;
     this.pending.delete(id);
-    // ACP can finish a turn before an asynchronous form is answered.
-    // The live callback remains authoritative after the reducer clears pending.
-    if (!this.transcript.pending.some((q) => q.id === id)) this.apply(pending.q);
     pending.resolve(a);
     this.apply({
       type: 'resolved',
@@ -614,7 +640,7 @@ export class Room {
         : a.content || a.decline
           ? { type: 'answer', id, content: a.content ?? null }
           : undefined,
-    });
+    }, pending.q);
     return true;
   }
   update(u: SessionUpdate) {
@@ -629,10 +655,11 @@ export class Room {
       this.emit();
       return;
     }
-    if (u.sessionUpdate === 'config_option_update') this.options = u.configOptions;
-    if (u.sessionUpdate === 'usage_update' && u.size > 0) {
-      this.context = Math.round((100 * u.used) / u.size);
+    if (u.sessionUpdate === 'config_option_update' || u.sessionUpdate === 'usage_update') {
+      if (u.sessionUpdate === 'config_option_update') this.options = u.configOptions;
+      else if (u.size > 0) this.context = Math.round((100 * u.used) / u.size);
       this.emit();
+      return;
     }
     if (u.sessionUpdate === 'session_info_update') {
       if (u.title) change(this.entry, u.title, false);
@@ -658,10 +685,54 @@ export class Room {
     this.apply({ type: 'update', update: u });
   }
   queue(text?: string) {
-    if (this.releasing || (text && (!this.busy || this.queued))) throw new Problem('队列已变化，请确认后再发送');
+    if (this.releasing || (text && (!this.busy || this.steering || this.queued)))
+      throw new Problem('队列已变化，请确认后再发送');
     this.queued = text;
     this.emit();
   }
+  async submit(first: FirstPrompt) {
+    if (this.closed) throw new Problem('Agent 已断开，请重新打开对话', 503);
+    if (this.steering) throw new Problem('上一条消息仍在发送，请稍后再试', 409);
+    if (!this.busy || !this.worker.supportsSteering) return this.send(first);
+    const { target, agent, cwd, sid } = this.entry;
+    projectFor(target, agent, cwd);
+    if (this.changing || this.releasing || this.queued) throw new Problem('请等待当前操作完成', 409);
+    if (first.images.length || first.file) throw new Problem('本轮结束后可发送附件', 409);
+
+    this.steering = true;
+    let result: { outcome?: string; reason?: string } | null;
+    try {
+      result = await this.conn.agent.request<typeof result>('_session/steering', {
+        sessionId: sid,
+        prompt: promptParts(first),
+        _meta: { steering: { idleBehavior: 'promptRequired' } },
+      }, deadline());
+    } catch {
+      throw new Problem('未确认插队结果，请先核对对话再试', 502);
+    } finally {
+      this.steering = false;
+      this.emit();
+    }
+
+    if (result?.outcome === 'injected') {
+      if (!this.closed) {
+        change(this.entry, this.entry.title, true);
+        // These ACP v1 adapters rely on the client to show its own user message.
+        this.update({
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: first.text },
+          messageId: randomUUID(),
+        });
+      }
+      return;
+    }
+    if (result?.outcome !== 'promptRequired' || result.reason !== 'noRunningTurn')
+      throw new Problem('未确认插队结果，请先核对对话再试', 502);
+    if (this.closed) throw new Problem('Agent 已断开，未发送消息', 503);
+    if (this.busy) this.queue(first.text);
+    else this.send(first);
+  }
+
   send(first: FirstPrompt) {
     const { text, images, file } = first;
     const { target, agent, cwd } = this.entry;
@@ -742,6 +813,7 @@ export class Room {
       items: this.items.slice(from),
       state: {
         busy: this.busy,
+        steering: this.worker.supportsSteering || undefined,
         canRelease: this.closeSupported && this.canRelease,
         released: this.entry?.released || undefined,
         image: this.image,

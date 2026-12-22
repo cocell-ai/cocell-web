@@ -65,6 +65,8 @@ export function Composer({
   const picker = useSkills(entry, state.skillsVersion, area, draft, setDraft);
   const text = [...picker.selected, draft.trim()].filter(Boolean).join(' ');
   const hasAttachment = !!(images.length || file);
+  const queue = state.busy && !state.steering;
+  const sendLabel = queue ? '排队发送' : state.busy ? '插队发送' : '发送';
   const cannotSend =
     (!text && !hasAttachment) ||
     (!!images.length && !state.image) ||
@@ -99,7 +101,7 @@ export function Composer({
           if (localStorage.getItem(draftKey) === draft) localStorage.removeItem(draftKey);
         } catch {}
         if (mounted.current && source === location.hash) created?.(result);
-      } else if (state.busy) {
+      } else if (queue) {
         await api('queue', { id, text });
       } else {
         await api('send', { id, text, images: images.length ? images : undefined, file });
@@ -188,7 +190,7 @@ export function Composer({
           readOnly={!id && sending}
           value={draft}
           placeholder={
-            state.busy ? '输入下一条消息…' :
+            state.busy ? (queue ? '输入下一条消息…' : '追加到当前轮…') :
               images.length ? '说说你想了解什么…' : '描述任务或提出问题…'
           }
           aria-label="消息"
@@ -220,28 +222,29 @@ export function Composer({
           {!status && id && (
             <Settings disabled={state.busy || sending} onBusyChange={setChanging} load={settings} />
           )}
-          {state.busy && text && !state.queued && (
+          {(!state.busy || (text && !state.queued)) && (
             <button
-              className="icon"
+              type="button"
+              className={queue ? 'icon' : 'icon primary'}
               disabled={cannotSend}
-              aria-label="排队发送"
-              title="本轮完成后发送"
+              aria-label={sendLabel}
+              title={queue ? '本轮完成后发送' : state.busy ? '追加到当前轮' : undefined}
+              onPointerDown={(e) => {
+                // Keep the mobile toolbar from moving between pointer down and click.
+                if (document.activeElement === area.current) e.preventDefault();
+              }}
               onClick={() => void send()}
             >
-              <ListPlus />
+              {sending ? <LoaderCircle className="spin" /> : queue ? <ListPlus /> : <ArrowUp />}
             </button>
           )}
-          {state.busy ? (
+          {state.busy && (
             <button
               className="icon stop"
               aria-label="停止生成"
               onClick={() => api('cancel', { id }).catch((e) => setError(e.message))}
             >
               <Square size={15} fill="currentColor" />
-            </button>
-          ) : (
-            <button className="icon primary" aria-label="发送" disabled={cannotSend} onClick={() => void send()}>
-              {!id && sending ? <LoaderCircle className="spin" /> : <ArrowUp />}
             </button>
           )}
         </div>

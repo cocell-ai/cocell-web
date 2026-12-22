@@ -116,9 +116,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       if (b.text !== undefined && (typeof b.text !== 'string' || !b.text.trim())) throw new Problem('请填写消息');
       room.queue(b.text?.trim());
       break;
-    case '/steer':
-      await room.steer(b.turn, typeof b.text === 'string' ? b.text.trim() : b.text);
-      return json(res, visible(room.entry));
     case '/cancel':
       await room.cancel();
       break;

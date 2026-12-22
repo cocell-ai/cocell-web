@@ -13,7 +13,7 @@ import {
   type SessionConfigOption,
   type ElicitationSchema,
   type ElicitationContentValue,
-} from '@agentclientprotocol/sdk/unstable';
+} from '@agentclientprotocol/sdk';
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
 import type { ConversationHistory, EventData, Question, Skill } from '../shared.ts';
@@ -163,18 +163,14 @@ export async function create(target: string, agent: string, input: PromptInput) 
 }
 
 export async function draft(target: string, agent: string) {
-  const project = projectFor(target, agent);
+  projectFor(target, agent);
   const worker = acquire(agent);
   try {
     const init = await worker.ready;
     const capabilities = init.agentCapabilities;
-    const response = capabilities?.sessionCapabilities?.options
-      ? await worker.conn.agent.request('session/options', { cwd: project.cwd }, deadline())
-      : undefined;
     return {
       image: !!capabilities?.promptCapabilities?.image,
       embeddedContext: !!capabilities?.promptCapabilities?.embeddedContext,
-      options: response?.configOptions ?? [],
     };
   } finally {
     worker.inFlight--;
@@ -273,7 +269,6 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     const init = await worker.ready;
     r.embeddedContext = !!init.agentCapabilities?.promptCapabilities?.embeddedContext;
     r.image = !!init.agentCapabilities?.promptCapabilities?.image;
-    r.steeringSupported = (init._meta?.steering as { supported?: boolean } | undefined)?.supported === true;
     r.closeSupported = !!init.agentCapabilities?.sessionCapabilities?.close;
     const api = worker.conn.agent;
     const cwd = project.cwd;
@@ -288,11 +283,8 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     } else {
       if (!first) throw new Problem('请填写首条消息');
       validatePrompt(r, first);
-      const configOptions = init.agentCapabilities?.sessionCapabilities?.options
-        ? first.configOptions
-        : undefined;
       projectFor(target, agent, cwd);
-      const params: NewSessionRequest = { cwd, mcpServers: [], configOptions };
+      const params: NewSessionRequest = { cwd, mcpServers: [] };
       const response = await api.request('session/new', params, deadline());
       if (worker.closed || r.closed) throw new Problem('Agent 已断开');
       r.options = response.configOptions ?? [];
@@ -303,6 +295,21 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
         remember({ target, cwd, agent, sid: response.sessionId,
           title: (text.split('\n')[0] || first.file?.name || '[图片]').slice(0, 120), created, updated: created }),
       );
+      // Apply preferences only after ACP reports the new session's available options.
+      for (const category of ['model', 'effort'] as const) {
+        const preference = first.preferences?.[category];
+        if (typeof preference !== 'string') continue;
+        const option = r.options.find((item) => category === 'model'
+          ? item.category === 'model' || item.id === 'model'
+          : item.category === 'thought_level' || item.id === 'reasoning_effort');
+        if (option && supportsConfigValue(option, preference) && option.currentValue !== preference)
+          await r.configure(option.id, preference);
+      }
+      for (const { configId, value } of first.configOptions ?? []) {
+        const option = r.options.find((item) => item.id === configId);
+        if (option && supportsConfigValue(option, value) && option.currentValue !== value)
+          await r.configure(configId, value);
+      }
       markOpened(r.entry);
       r.send(first);
     }
@@ -454,6 +461,7 @@ class Worker {
       },
       deadline(),
     ).then((init) => {
+      if (init.protocolVersion !== 1) throw new Problem('此 Agent 未协商 ACP v1', 501);
       this.capabilities = init.agentCapabilities;
       return init;
     });
@@ -498,6 +506,12 @@ class Worker {
     this.execution.close();
   }
 }
+function supportsConfigValue(option: SessionConfigOption | undefined, value: string):
+  option is Extract<SessionConfigOption, { type: 'select' }> {
+  return option?.type === 'select' && option.options.some((item) =>
+    'options' in item ? item.options.some((choice) => choice.value === value) : item.value === value);
+}
+
 export class Room {
   worker: Worker;
   constructor(worker: Worker) {
@@ -525,10 +539,7 @@ export class Room {
   busy = false;
   image = false;
   embeddedContext = false;
-  steeringSupported = false;
   closeSupported = false;
-  private turn?: string;
-  private steering?: Promise<void>;
   private releasing = false;
   get canRelease() {
     return !this.closed && !this.busy && !this.pending.size && !this.changing && !this.queued && !this.releasing;
@@ -542,13 +553,7 @@ export class Room {
   async configure(configId: string, value: string) {
     const option = this.options.find((o) => o.id === configId);
     if (this.busy || this.changing || this.releasing) throw new Problem('请等待当前操作完成');
-    if (
-      option?.type !== 'select' ||
-      !option.options.some((o) =>
-        'options' in o ? o.options.some((v) => v.value === value) : o.value === value,
-      )
-    )
-      throw new Problem('这个选项不可用');
+    if (!supportsConfigValue(option, value)) throw new Problem('这个选项不可用');
     this.changing = true;
     try {
       const result = await this.conn.agent.request(
@@ -665,7 +670,6 @@ export class Room {
     if (this.changing || this.releasing) throw new Problem('请等待当前操作完成');
     if (this.busy) throw new Problem('当前对话正在生成', 409);
     this.busy = true;
-    this.turn = randomUUID();
     change(this.entry, this.entry.title, true);
     this.apply({ type: 'start' });
     for (const content of images) this.update({ sessionUpdate: 'user_message_chunk', content });
@@ -686,8 +690,6 @@ export class Room {
           this.apply({ type: 'error', message: '生成失败，请检查模型和 Agent 连接' });
       })
       .finally(async () => {
-        this.turn = undefined;
-        await this.steering?.catch(() => {});
         this.busy = false;
         const next = this.queued;
         this.queued = undefined;
@@ -707,28 +709,6 @@ export class Room {
         this.emit();
       });
   }
-  async steer(turn: unknown, text: string) {
-    projectFor(this.entry.target, this.entry.agent, this.entry.cwd);
-    preparePrompt({ text });
-    if (!this.steeringSupported) throw new Problem('当前 Agent 不支持插入消息');
-    if (typeof turn !== 'string' || turn !== this.turn || this.closed || this.steering)
-      throw new Problem('这一轮已结束或正在插入另一条消息，请检查对话后重试', 409);
-    this.steering = this.conn.agent.request<{ outcome: string }>('_session/steering', {
-      sessionId: this.entry.sid,
-      prompt: [{ type: 'text', text }],
-      _meta: { steering: { idleBehavior: 'promptRequired' } },
-    }, deadline()).catch(() => {
-      throw new Problem('无法确认消息是否已插入，请先检查对话');
-    }).then(({ outcome }) => {
-      if (outcome === 'promptRequired') throw new Problem('这轮已无法接收插入消息，草稿已保留');
-      if (outcome !== 'injected') throw new Problem('Agent 未确认消息已插入，请先检查对话');
-      change(this.entry, this.entry.title, true);
-      if (!this.closed) this.update({ sessionUpdate: 'user_message_chunk', messageId: randomUUID(),
-        content: { type: 'text', text } });
-    }).finally(() => { this.steering = undefined; });
-    return this.steering;
-  }
-
   async releaseForNative() {
     projectFor(this.entry.target, this.entry.agent, this.entry.cwd);
     if (!this.closeSupported) throw new Problem('当前 Agent 不支持释放会话');
@@ -762,7 +742,6 @@ export class Room {
       items: this.items.slice(from),
       state: {
         busy: this.busy,
-        steerTurn: this.steeringSupported ? this.turn : undefined,
         canRelease: this.closeSupported && this.canRelease,
         released: this.entry?.released || undefined,
         image: this.image,

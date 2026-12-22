@@ -28,6 +28,7 @@ export type ConversationHistory = { entry: Entry; items: Message[]; next?: strin
 export type Recent = Entry & { busy?: boolean; waiting?: boolean };
 export type RecentSort = 'created' | 'updated';
 export type RecentPage = { sessions: Recent[]; more: boolean; selected?: Entry };
+export type ModelPreferences = { model?: string; effort?: string };
 export type Skill = { name: string; description: string };
 export const imageLimit = 4;
 export const imageUrlLimit = 1_500_000;
@@ -36,7 +37,6 @@ export type State = {
   skillsVersion?: number;
   embeddedContext?: boolean;
   busy: boolean;
-  steerTurn?: string;
   canRelease?: boolean;
   released?: boolean;
   image?: boolean;

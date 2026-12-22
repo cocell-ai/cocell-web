@@ -10,7 +10,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
+import type { SessionConfigOption } from '@agentclientprotocol/sdk';
 import { ChevronDown, Copy, X } from 'lucide-react';
 import 'highlight.js/styles/github.css';
 
@@ -243,12 +243,10 @@ export function Settings({
   load,
   disabled,
   onBusyChange,
-  eager = true,
 }: {
   load: (configId?: string, value?: string) => Promise<SessionConfigOption[]>;
   disabled: boolean;
   onBusyChange?: (busy: boolean) => void;
-  eager?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -283,11 +281,6 @@ export function Settings({
       if (option) onBusyChange?.(false);
     }
   }
-
-  const refresh = useEffectEvent(() => void update());
-  useEffect(() => {
-    if (eager) refresh();
-  }, [eager]);
 
   function position() {
     const panel = dialog.current;

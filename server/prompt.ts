@@ -1,4 +1,4 @@
-import { imageLimit, imageUrlLimit, type TextAttachment } from '../shared.ts';
+import { imageLimit, imageUrlLimit, type ModelPreferences, type TextAttachment } from '../shared.ts';
 import { Problem } from './problem.ts';
 
 export type PromptInput = {
@@ -6,12 +6,13 @@ export type PromptInput = {
   image?: string;
   images?: string[];
   file?: TextAttachment;
+  preferences?: ModelPreferences;
   configOptions?: { configId: string; value: string }[];
 };
 
 const jpeg = 'data:image/jpeg;base64,';
 
-export function preparePrompt({ text, image, images, file, configOptions }: PromptInput) {
+export function preparePrompt({ text, image, images, file, configOptions, preferences }: PromptInput) {
   if (image !== undefined && images !== undefined) throw new Problem('请勿重复提交图片字段');
   const urls = images === undefined ? (image === undefined ? [] : [image]) : images;
   if (!Array.isArray(urls) || urls.length > imageLimit)
@@ -26,7 +27,7 @@ export function preparePrompt({ text, image, images, file, configOptions }: Prom
   });
   if (typeof text !== 'string' || text.length > 120000 || (!text.trim() && !parts.length && !file))
     throw new Problem('请填写消息');
-  return { text: text.trim(), images: parts, file, configOptions };
+  return { text: text.trim(), images: parts, file, configOptions, preferences };
 }
 
 export type FirstPrompt = ReturnType<typeof preparePrompt>;

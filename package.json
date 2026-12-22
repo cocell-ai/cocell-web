@@ -8,7 +8,6 @@
   "scripts": {
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "chat:start": "node server/device-chat.ts",
     "start": "node server/index.ts"
   },
   "dependencies": {

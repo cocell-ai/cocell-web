@@ -73,3 +73,54 @@ for (const protocol of ['http', 'ws']) {
     }
   });
 }
+
+test('Web discovers agents by full device and project and reports an unavailable ACP directory', async (t) => {
+  let acpStatus = 200;
+  const projects = [
+    { device: 'first', project: 'work', cwd: '/first', commands: [], online: true },
+    { device: 'second', project: 'work', cwd: '/second', commands: [], online: true },
+  ];
+  const server = createServer((req, res) => {
+    assert.equal(req.headers.authorization, 'Bearer web-discovery-fixture-token');
+    if (req.url === '/v1/projects') return res.end(JSON.stringify(projects));
+    assert.equal(req.url, '/v1/acp');
+    res.writeHead(acpStatus);
+    res.end(JSON.stringify(acpStatus === 200 ? {
+      routes: [{ device: 'first', project: 'work', agent: 'codex-acp' }],
+    } : { error: 'Unknown endpoint' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const env = {
+    COCELL_URL: 'ws://127.0.0.1:' + address.port,
+    COCELL_WEB_TOKEN: 'web-discovery-fixture-token',
+    COCELL_WEB_MODE: 'collaborative',
+    COCELL_DEVICE_TOKEN: undefined,
+    COCELL_CLIENT_CERT: undefined,
+    COCELL_CLIENT_KEY: undefined,
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+
+  const catalog = await import('./catalog.ts');
+  await catalog.refresh();
+  assert.deepEqual(catalog.projectAt('first/work'), { cwd: '/first', online: true, agents: ['codex-acp'] });
+  assert.deepEqual(catalog.projectAt('second/work'), { cwd: '/second', online: true, agents: [] });
+
+  acpStatus = 404;
+  await catalog.refresh();
+  assert.equal(catalog.discoveryError, false);
+  assert.equal(catalog.acpDiscoveryError, true);
+  assert.deepEqual(catalog.projectAt('first/work')?.agents, []);
+  assert.equal(catalog.projectAt('first/work')?.online, true);
+});

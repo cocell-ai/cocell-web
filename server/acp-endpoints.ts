@@ -2,14 +2,15 @@ import { createHttpStream } from '@agentclientprotocol/sdk/experimental/http-cli
 import { createWebSocketStream } from '@agentclientprotocol/sdk/experimental/ws-client';
 import WebSocket, { type ClientOptions } from 'ws';
 import { readFileSync } from 'node:fs';
-import { api, ApiError } from '@cocell/cli/api';
+import { connect as connectSocket } from 'node:net';
+import { api, ApiError, daemonApi } from '@cocell/cli/api';
 import { Problem } from './problem.ts';
 
 const name = '[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}';
 const route = new RegExp('^' + name + '/' + name + '/' + name + '$');
 const loopback = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
-export type AcpEndpoint = { url: URL; token?: string; cert?: string; key?: string };
+export type AcpEndpoint = { url: URL; token?: string; cert?: string; key?: string; socketPath?: string };
 type AcpRoute = { device: string; project: string; agent: string };
 
 export function parseAcpEndpoints(value?: string) {
@@ -39,7 +40,7 @@ export function parseAcpEndpoints(value?: string) {
 const overrides = parseAcpEndpoints(process.env.COCELL_ACP_ENDPOINTS);
 let discovered = new Map<string, AcpEndpoint>();
 
-export function gatewayEndpoints(routes: readonly AcpRoute[], base: string, token: string,
+export function gatewayEndpoints(routes: readonly AcpRoute[], base: string, token?: string,
   cert?: string, key?: string) {
   const url = new URL(base);
   if (url.protocol === 'https:') url.protocol = 'wss:';
@@ -60,16 +61,25 @@ export function gatewayEndpoints(routes: readonly AcpRoute[], base: string, toke
   return endpoints;
 }
 
-export async function refreshAcpEndpoints() {
+export async function refreshAcpEndpoints(socketPath?: string) {
   try {
-    const { routes } = await api<{ routes: AcpRoute[] }>('acp', 'GET', undefined, AbortSignal.timeout(2500));
+    const { routes } = socketPath ? await daemonApi<{ routes: AcpRoute[] }>(socketPath, 'acp') :
+      await api<{ routes: AcpRoute[] }>('acp', 'GET', undefined, AbortSignal.timeout(2500));
+    if (!Array.isArray(routes)) throw Error('Invalid CoCell ACP route catalog');
     // The Core API loads the standard CoCell credentials before making the request.
-    discovered = gatewayEndpoints(routes, process.env.COCELL_URL ?? 'ws://127.0.0.1:7310',
-      process.env.COCELL_DEVICE_TOKEN ?? process.env.COCELL_WEB_TOKEN ?? '',
-      process.env.COCELL_CLIENT_CERT, process.env.COCELL_CLIENT_KEY);
+    if (socketPath) {
+      discovered = gatewayEndpoints(routes, 'ws://localhost');
+      for (const endpoint of discovered.values()) endpoint.socketPath = socketPath;
+    } else {
+      discovered = gatewayEndpoints(routes, process.env.COCELL_URL ?? 'ws://127.0.0.1:7310',
+        process.env.COCELL_DEVICE_TOKEN ?? process.env.COCELL_WEB_TOKEN ?? '',
+        process.env.COCELL_CLIENT_CERT, process.env.COCELL_CLIENT_KEY);
+    }
+    return true;
   } catch (error) {
     if (error instanceof ApiError && [401, 403, 404].includes(error.status)) discovered.clear();
     // A brief catalog outage does not invalidate existing connections.
+    return false;
   }
 }
 
@@ -91,15 +101,19 @@ class AcpWebSocket extends WebSocket {
   }
 }
 
-export function acpStream({ url, token, cert, key }: AcpEndpoint) {
+export function acpStream({ url, token, cert, key, socketPath }: AcpEndpoint) {
   const headers = token ? { Authorization: 'Bearer ' + token } : undefined;
-  const socket = cert && key ? class extends AcpWebSocket {
+  class EndpointWebSocket extends AcpWebSocket {
     constructor(address: string, protocols?: string | string[], options?: ClientOptions) {
-      super(address, protocols, { ...options, cert: readFileSync(cert!), key: readFileSync(key!) });
+      super(address, protocols, {
+        ...options,
+        ...(socketPath && { createConnection: () => connectSocket(socketPath) }),
+        ...(cert && key && { cert: readFileSync(cert), key: readFileSync(key) }),
+      });
     }
-  } : AcpWebSocket;
+  }
   return url.protocol === 'ws:' || url.protocol === 'wss:'
-    ? createWebSocketStream(url.href, { WebSocket: socket, headers, cookies: 'omit' })
+    ? createWebSocketStream(url.href, { WebSocket: EndpointWebSocket, headers, cookies: 'omit' })
     : createHttpStream(url.href, { headers, cookies: 'omit', fetch: (input, init) =>
       fetch(input, { ...init, redirect: 'error' }) });
 }

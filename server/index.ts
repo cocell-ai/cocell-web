@@ -4,13 +4,14 @@ import { Socket } from 'node:net';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { encodedJSON, streamEvents } from './response-encoding.ts';
-import { projects, refresh, discoveryError } from './catalog.ts';
+import { encodedJSON } from './response-encoding.ts';
+import { projects, refresh, discoveryError, acpDiscoveryError } from './catalog.ts';
 import { openDatabase, webLogins } from './storage.ts';
 import { core, localMode, webToken } from './mode.ts';
 import { chatDevice } from './chat-address.ts';
 import { assetEncoding, assetCacheControl, gzipCached } from './static-assets.ts';
-import { chatJSON, chatRequest } from './chat-client.ts';
+import { chatAction, chatEvents, chatHistory, recentPage } from './chat.ts';
+import { reconcileWorkers } from './room.ts';
 import { input, json, promptBodyLimit } from './chat-http.ts';
 import { Problem } from './problem.ts';
 import type { RecentPage, RecentSort } from '../shared.ts';
@@ -21,18 +22,13 @@ const logins = webToken && database ? await webLogins(database, hash('cocell-web
 const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
 // Refresh the browser cookie on page visits. Server-side logins have no time limit.
 const cookieLifetime = 400 * 24 * 60 * 60;
-async function events(res: ServerResponse, device: string, query: URLSearchParams, signal: AbortSignal, login?: string, acceptEncoding?: string) {
-  const stream = await chatRequest(device, '/events?' + query, undefined, signal, 10000);
-  if (stream.statusCode !== 200) {
-    stream.resume();
-    return json(res, {}, 404);
-  }
+async function events(res: ServerResponse, id: string, query: URLSearchParams, signal: AbortSignal, login?: string, acceptEncoding?: string) {
   const authorization = new AbortController();
   const checkLogin = logins && setInterval(async () => {
     if (logins && (!login || !(await logins.has(login).catch(() => false)))) authorization.abort();
   }, 15000);
   try {
-    await streamEvents(stream, res, AbortSignal.any([signal, authorization.signal]), acceptEncoding);
+    await chatEvents(res, id, query, AbortSignal.any([signal, authorization.signal]), acceptEncoding);
   } finally {
     clearInterval(checkLogin);
   }
@@ -161,6 +157,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === 'GET' && path === '/api/devices') return json(res, await core('devices'));
   if (req.method === 'GET' && path === '/api/home') {
+    if (discoveryError) await refreshWorkers();
     if (logins && session) setCookie(session);
     const selected = url.searchParams.get('selected') || '';
     const device = selected ? chatDevice(selected) : localMode ? 'local' : url.searchParams.get('device') || '';
@@ -172,39 +169,29 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const online = localMode || catalog.some((project) => targetDevice(project.target) === device && project.connected);
     let page: RecentPage & { recentError?: boolean } = { sessions: [], more: false };
     if (scope && online) {
-      const query = new URLSearchParams({ device, selected, sort, limit: String(limit) });
       try {
-        page = await chatJSON<RecentPage>(device, '/recent?' + query, undefined, caller.signal, 2500);
+        page = await recentPage(device, limit, sort, selected, caller.signal);
       } catch (error) {
         if (selected) throw error;
         page.recentError = true;
       }
     } else if (selected) throw new Problem('设备离线，请上线后再打开对话', 503);
-    return encodedJSON(res, { ...page, projects: catalog, discoveryError,
+    return encodedJSON(res, { ...page, projects: catalog, discoveryError: discoveryError || acpDiscoveryError,
       features: { devices: !localMode, login: !localMode } }, req.headers['accept-encoding']);
   }
   if (req.method === 'GET' && path === '/api/events') {
     const id = url.searchParams.get('id') || '';
     const device = chatDevice(id);
     if (!allowedDevice(device)) return json(res, {}, 404);
-    const query = new URLSearchParams({ id });
-    for (const key of ['version', 'start', 'liveId']) {
-      const value = url.searchParams.get(key);
-      if (value !== null) query.set(key, value);
-    }
-    return events(res, device, query, caller.signal, session ? digest(session) : undefined, req.headers['accept-encoding']);
+    if (discoveryError) await refreshWorkers();
+    return events(res, id, url.searchParams, caller.signal, session ? digest(session) : undefined, req.headers['accept-encoding']);
   }
   if (req.method === 'GET' && path === '/api/history') {
     const id = url.searchParams.get('selected') || '';
     const device = chatDevice(id);
     if (!allowedDevice(device)) return json(res, { error: '找不到对话' }, 404);
-    const query = new URLSearchParams({ selected: id });
-    const cursor = url.searchParams.get('cursor');
-    if (cursor) query.set('cursor', cursor);
-    const version = url.searchParams.get('version');
-    if (version !== null) query.set('version', version);
-    if (url.searchParams.get('window') === '1') query.set('window', '1');
-    return encodedJSON(res, await chatJSON(device, '/history?' + query, undefined, caller.signal), req.headers['accept-encoding']);
+    if (discoveryError) await refreshWorkers();
+    return encodedJSON(res, await chatHistory(id, url.searchParams, caller.signal), req.headers['accept-encoding']);
   }
   if (req.method !== 'POST') return json(res, {}, 404);
   const b = await input(req, path === '/api/send' || path === '/api/new' ? promptBodyLimit : undefined);
@@ -265,7 +252,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const device = addressed ? chatDevice(b.id) : targetDevice(b.target);
   if (!allowedDevice(device))
     throw new Problem(addressed ? '找不到对话，请从原生对话列表重新打开' : '无效的项目');
-  return json(res, await chatJSON(device, '/' + action, b, caller.signal));
+  return json(res, await chatAction(action, b, caller.signal));
 }
 const server = createServer((req, res) => {
   void handle(req, res).catch((err) => {
@@ -303,7 +290,12 @@ server.on('upgrade', (req, socket, head) => {
   }
   else socket.destroy();
 });
+async function refreshWorkers() {
+  await refresh();
+  reconcileWorkers();
+}
+
 await startLocalPreview();
-void refresh();
-setInterval(() => void refresh(), 15000).unref();
+void refreshWorkers();
+setInterval(() => void refreshWorkers(), 15000).unref();
 server.listen(Number(process.env.PORT || 7320), localMode ? '127.0.0.1' : process.env.COCELL_WEB_BIND || '127.0.0.1');

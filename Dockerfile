@@ -1,4 +1,5 @@
 FROM node:22-alpine
+LABEL org.opencontainers.image.source="https://github.com/cocell-ai/cocell-web"
 WORKDIR /app
 COPY --from=runtime --chown=1000:1000 /node_modules/ ./node_modules/
 COPY --chown=1000:1000 server ./server

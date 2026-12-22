@@ -5,7 +5,7 @@ artifacts=$(mktemp -d)
 trap 'find "$artifacts" -depth -delete' EXIT
 mkdir "$artifacts/cli" "$artifacts/runtime"
 (cd ../acp-chat && pnpm install --frozen-lockfile && pnpm typecheck && pnpm build)
-(cd ../co-cell && pnpm build)
+(cd ../co-cell && pnpm install --frozen-lockfile && pnpm build)
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm build
@@ -24,4 +24,4 @@ chat="$artifacts/runtime/node_modules/@cocell/acp-chat"
 mkdir -p "$chat/dist"
 cp ../acp-chat/package.json "$chat/"
 cp ../acp-chat/dist/state.js "$chat/dist/"
-docker buildx build --load --build-context runtime="$artifacts/runtime" -t co-cell-web:dev .
+docker buildx build --load --build-context runtime="$artifacts/runtime" -t "${COCELL_WEB_IMAGE:-co-cell-web:dev}" .

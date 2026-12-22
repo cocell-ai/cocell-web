@@ -461,7 +461,6 @@ function Chat({
     setReleasing(true);
     try {
       const result = await api<{ sessionId: string }>('release', { id });
-      setState((current) => ({ ...current, released: true }));
       setNativeSession(result.sessionId);
     } catch (error) {
       setError((error as Error).message);
@@ -474,7 +473,6 @@ function Chat({
     setResuming(true);
     try {
       await api('resume', { id });
-      setState((current) => ({ ...current, released: false }));
       setNativeSession('');
     } catch (error) {
       setError((error as Error).message);

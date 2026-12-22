@@ -146,6 +146,7 @@ function Chat({
   const [version, reconnect] = useState(0);
   const [releasing, setReleasing] = useState(false);
   const [nativeSession, setNativeSession] = useState('');
+  const [resuming, setResuming] = useState(false);
   const [away, setAway] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLElement>(null);
@@ -212,6 +213,7 @@ function Chat({
         if (cancel.aborted) return;
         history = page;
         setResolvedEntry(page.entry);
+        if (page.released) setState((current) => ({ ...current, released: true }));
         onEntry?.(page.entry);
         if (page.version !== undefined) {
           appliedVersion = page.version;
@@ -466,6 +468,18 @@ function Chat({
       setReleasing(false);
     }
   }
+  async function resumeInWeb() {
+    setError('');
+    setResuming(true);
+    try {
+      await api('resume', { id });
+      setNativeSession('');
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setResuming(false);
+    }
+  }
   const bottom = () => {
     const el = scroll.current;
     if (el) {
@@ -519,7 +533,7 @@ function Chat({
           <strong>{title || '新对话'}</strong>
         </div>
         {entry.target && <Preview ref={preview} target={entry.target} capabilities={capabilities} />}
-        {state.canRelease && !status && (
+        {state.canRelease && !resuming && !status && (
           <button className="icon" aria-label="释放给原生客户端" title="释放给原生客户端"
             disabled={releasing} onClick={() => void release()}>
             <Terminal />
@@ -605,18 +619,29 @@ function Chat({
           </button>
         )}
         {status && <small>{status}</small>}
-        {state.released && <small>会话已释放给原生客户端</small>}
+        {(state.released || resuming) && (
+          <div className="line">
+            <small className="grow">此会话未连接到 Web</small>
+            <button className="primary" disabled={resuming || releasing || !!status} onClick={() => void resumeInWeb()}>
+              {resuming ? '正在恢复…' : '在 Web 继续'}
+            </button>
+          </div>
+        )}
         {nativeSession && <small>在设备上打开 <code>{entry.agent.includes('codex')
           ? 'codex resume ' + nativeSession : nativeSession}</code></small>}
         {(error || (state.error && !state.released)) && <div role="alert">{error || state.error}</div>}
-        {entry.target && <Composer
-          entry={entry}
-          state={state}
-          status={releasing ? '正在释放会话…' : status}
-          drawer={drawer}
-          bottom={bottom}
-          onChange={onChange}
-        />}
+        {entry.target && (
+          <div hidden={state.released || resuming}>
+            <Composer
+              entry={entry}
+              state={state}
+              status={releasing ? '正在释放会话…' : status}
+              drawer={drawer}
+              bottom={bottom}
+              onChange={onChange}
+            />
+          </div>
+        )}
         <div className="composer-meta">
           <span>
             <Folder />

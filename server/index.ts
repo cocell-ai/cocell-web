@@ -58,7 +58,7 @@ function allowedDevice(device: string | undefined): device is string {
 }
 
 const chatActions = new Set(['new', 'draft', 'skills', 'history/list', 'open', 'options', 'queue', 'send',
-  'cancel', 'answer', 'release']);
+  'cancel', 'answer', 'release', 'resume']);
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (isPreview(req)) return preview(req, res);

@@ -6,7 +6,7 @@ import { Problem } from './problem.ts';
 import type { PromptInput } from './prompt.ts';
 import { streamEvents } from './response-encoding.ts';
 import { active, conversation, create, draft, draftSkills, history, importConversation, reconcileWorkers,
-  send, subscribe } from './room.ts';
+  resumeRoom, send, subscribe } from './room.ts';
 import { entry, recent, visible } from './sessions.ts';
 
 export async function recentPage(device: string, limit: number, sort: RecentSort, selected: string,
@@ -83,6 +83,10 @@ export async function chatAction(action: string, b: PromptInput & Record<string,
     return importConversation(b.target, b.agent, b.sid);
   }
   const row = await requireEntry(b.id, signal);
+  if (action === 'resume') {
+    await resumeRoom(row);
+    return {};
+  }
   if (action === 'send') return visible(await send(row, b));
   const room = active(row.id);
   if (!room) {

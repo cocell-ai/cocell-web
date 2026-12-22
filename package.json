@@ -8,7 +8,8 @@
   "scripts": {
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "start": "node server/index.ts"
+    "start": "node server/index.ts",
+    "start:device": "node server/device-chat.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.15.0",

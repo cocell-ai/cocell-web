@@ -66,9 +66,13 @@ export async function chatEvents(res: ServerResponse, id: string, query: URLSear
   }
 }
 
-export async function chatAction(action: string, b: PromptInput & Record<string, any>, signal: AbortSignal) {
+export async function refreshChat() {
   await refresh();
   reconcileWorkers();
+}
+
+export async function chatAction(action: string, b: PromptInput & Record<string, any>, signal: AbortSignal) {
+  await refreshChat();
   signal.throwIfAborted();
   if (action === 'new') return visible(await create(b.target, b.agent, b));
   if (action === 'draft') return draft(b.target, b.agent);

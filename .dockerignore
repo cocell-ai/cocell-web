@@ -7,3 +7,5 @@
 !host/
 host/*
 !host/cocell-codex-acp
+!host/cocell-web-chat
+!host/cocell-web-chat.service

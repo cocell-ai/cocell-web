@@ -226,8 +226,7 @@ function Chat({
           liveId = page.liveId;
           messages = page.items;
           clearTimeout(typing);
-          typing = undefined;
-          setItems(messages);
+          draw(false);
         }
         if (page.entry.title) setTitle(page.entry.title);
         setOlder(!!page.next);
@@ -295,10 +294,11 @@ function Chat({
       typeof Intl.Segmenter === 'function'
         ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
         : undefined;
-    function draw() {
+    function draw(animate = true) {
       typing = undefined;
       const last = messages.at(-1);
       if (
+        !animate ||
         !last ||
         last.kind !== 'agent' ||
         !segmenter ||
@@ -322,14 +322,21 @@ function Chat({
       render([...messages.slice(0, -1), { ...last, text: last.text.slice(0, shown) }]);
       typing = window.setTimeout(draw, 32);
     }
-    function updateMessages(data: EventData) {
-      if (!data.reset && !data.items.length && data.from === messages.length) return;
+    function updateMessages(data: EventData, initialSnapshot: boolean) {
+      const animate = !initialSnapshot && !data.reset && data.state.busy;
+      if (!data.reset && !data.items.length && data.from === messages.length) {
+        if (!animate && typing !== undefined) {
+          clearTimeout(typing);
+          draw(false);
+        }
+        return;
+      }
       const previous = messages.at(-1);
       const count = messages.length;
       messages = [...messages.slice(0, data.from), ...data.items];
       const last = messages.at(-1);
       if (
-        data.reset ||
+        !animate ||
         last?.kind !== 'agent' ||
         count !== messages.length ||
         previous?.kind !== 'agent' ||
@@ -337,9 +344,9 @@ function Chat({
       ) {
         clearTimeout(typing);
         typing = undefined;
-        shown = data.reset ? (last?.kind === 'agent' ? last.text.length : 0) : 0;
+        shown = 0;
       }
-      if (typing === undefined) draw();
+      if (typing === undefined) draw(animate);
     }
     function stop() {
       clearTimeout(timer);
@@ -384,6 +391,7 @@ function Chat({
         }
         const stream = new EventSource('/api/events?' + query);
         source = stream;
+        let initialSnapshot = true;
         // The server sends a heartbeat every 15s, including during model inference.
         function alive() {
           if (source !== stream) return;
@@ -419,11 +427,12 @@ function Chat({
                 changeDuringPage = Math.min(changeDuringPage, data.from);
               appliedVersion = data.version;
               updateMessages({ ...data, from: Math.max(0, data.from - start),
-                items: data.items.slice(Math.max(0, start - data.from)) });
+                items: data.items.slice(Math.max(0, start - data.from)) }, initialSnapshot);
             }
           } else {
-            updateMessages(data);
+            updateMessages(data, initialSnapshot);
           }
+          initialSnapshot = false;
           if (appliedVersion === undefined && data.reset && history?.liveId !== liveId) {
             void refreshHistory(lifetime.signal).catch((error) => {
               if (!lifetime.signal.aborted) setError((error as Error).message);

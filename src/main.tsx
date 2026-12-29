@@ -699,6 +699,7 @@ function directChatDevice(id: string) {
   return /^s\/([\w.-]{1,64})\/[\w.-]{1,64}\/[^/]+$/.exec(id)?.[1];
 }
 const lastConversationKey = 'cocell.last-conversation';
+const lastAgentKey = (device: string) => 'cocell.last-agent.' + device;
 
 function standaloneApp() {
   return matchMedia('(display-mode: standalone)').matches ||
@@ -721,7 +722,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
   const restoring = useRef(restoredConversation);
   const lastOpened = useRef('');
   const [target, pick] = useState('');
-  const [agent, choose] = useState('');
+  const [lastAgents, setLastAgents] = useState<Partial<Record<string, string>>>({});
   const [projectTab, setProjectTab] = useState<'active' | 'completed' | 'archived'>('active');
   const [tab, setTab] = useState<'recent' | 'projects'>('recent');
   const [recentSort, setRecentSort] = useState<RecentSort>(() => {
@@ -841,7 +842,6 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
       const latest = result.sessions[0];
       const address = latest?.id ?? deviceHref(id).slice(1) + '/new';
       pick('');
-      choose('');
       search('');
       setTab('recent');
       setProjectTab('active');
@@ -950,7 +950,6 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
       setSync(undefined);
       if (!next.session && next.device !== activeDevice.current) {
         pick('');
-        choose('');
         search('');
         setTab('recent');
         setProjectTab('active');
@@ -1057,12 +1056,18 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
       </div>
     );
   const sessions = home.sessions.filter((s) => deviceOf(s.target) === device);
-  const selected = project?.agents.includes(agent) ? agent : project?.agents[0];
+  let lastAgent = lastAgents[device];
+  if (lastAgent === undefined) {
+    try { lastAgent = localStorage.getItem(lastAgentKey(device)) ?? undefined; } catch {}
+  }
+  const agents = project?.agents ?? [];
+  const selected = lastAgent && agents.includes(lastAgent)
+    ? lastAgent
+    : agents.find((name) => name === 'codex-acp' || name === 'shared-codex-acp') ?? agents[0];
   const showNew = page.create;
   const match = (s: string) => s.toLowerCase().includes(query.toLowerCase());
   function select(t: string) {
     pick(t);
-    choose('');
     setNotice('');
     setError('');
     search('');
@@ -1531,7 +1536,8 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                         className={selected === a ? 'selected' : ''}
                         key={a}
                         onClick={() => {
-                          choose(a);
+                          setLastAgents((current) => ({ ...current, [device]: a }));
+                          try { localStorage.setItem(lastAgentKey(device), a); } catch {}
                           setNotice('');
                         }}
                       >

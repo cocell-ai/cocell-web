@@ -76,13 +76,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       formSource() +
       "; frame-src 'self' blob:; img-src 'self' data: blob:; media-src 'self' blob:",
   );
-  const appFileType = path === '/manifest.webmanifest'
-    ? 'application/manifest+json'
-    : path === '/apple-touch-icon.png' || /^\/icons\/icon-(192|512)\.png$/.test(path)
-      ? 'image/png'
-      : undefined;
+  const appFile = path === '/api/version' ? '/version.json' : path;
+  const appFileType = path === '/api/version'
+    ? 'application/json; charset=utf-8'
+    : path === '/manifest.webmanifest' ? 'application/manifest+json'
+      : path === '/apple-touch-icon.png' || /^\/icons\/icon-(192|512)\.png$/.test(path) ? 'image/png'
+        : undefined;
   if (appFileType && (req.method === 'GET' || req.method === 'HEAD')) {
-    const bytes = await readFile(new URL('../dist' + path, import.meta.url));
+    const bytes = await readFile(new URL('../dist' + appFile, import.meta.url));
     res.writeHead(200, { 'Content-Type': appFileType, 'Content-Length': bytes.length });
     res.end(bytes);
     return;

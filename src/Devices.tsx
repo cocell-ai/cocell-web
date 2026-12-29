@@ -13,6 +13,9 @@ import { api } from './api';
 import type { Project } from '../shared.ts';
 import './devices.css';
 
+declare const __WEB_VERSION__: string | null;
+const webVersionLabel = __WEB_VERSION__?.replace(/^([a-f0-9]{7})[a-f0-9]{33}$/, '$1');
+
 type Device = {
   id: string;
   role: 'normal' | 'admin';
@@ -172,7 +175,10 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
         </button>
       </div>
       <div className="between">
-        <h1>设备管理</h1>
+        <div>
+          <h1>设备管理</h1>
+          {webVersionLabel && <small className="device-meta" title={__WEB_VERSION__!}>Web · {webVersionLabel}</small>}
+        </div>
         <button
           className="primary"
           onClick={() => {

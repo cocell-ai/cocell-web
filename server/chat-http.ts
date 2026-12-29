@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Problem } from './problem.ts';
 
-// Four JPEG data URLs plus message, text attachment and JSON overhead.
+// Four image data URLs plus message, text attachment and JSON overhead.
 export const promptBodyLimit = 8 << 20;
 
 export const chatActions = new Set(['new', 'draft', 'skills', 'history/list', 'open', 'options', 'queue', 'send',

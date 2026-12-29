@@ -42,6 +42,7 @@ export type ModelPreferences = { model?: string; effort?: string };
 export type Skill = { name: string; description: string };
 export const imageLimit = 4;
 export const imageUrlLimit = 1_500_000;
+export const imageMimeTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 export type TextAttachment = { name: string; text: string };
 export type State = {
   skillsVersion?: number;

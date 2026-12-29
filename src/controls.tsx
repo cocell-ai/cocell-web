@@ -1,4 +1,4 @@
-import { imageUrlLimit } from '../shared';
+import { imageMimeTypes, imageUrlLimit } from '../shared';
 import { settingLabel } from '@cocell/acp-chat';
 import {
   isValidElement,
@@ -408,19 +408,15 @@ export function Settings({
   );
 }
 export async function picture(file: Blob) {
-  if (!file.type.startsWith('image/') || file.size > 20 * 1024 * 1024)
-    throw Error('请选择 20 MB 以内的图片');
-  const bitmap = await createImageBitmap(file);
-  const canvas = document.createElement('canvas');
-  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  const url = canvas.toDataURL('image/jpeg', 0.82);
-  if (url.length > imageUrlLimit) throw Error('图片过大，请裁剪后发送');
-  return url;
+  if (!imageMimeTypes.includes(file.type) || !file.size)
+    throw Error('请选择非空的 JPEG、PNG、WebP 或 GIF 图片');
+  const prefix = `data:${file.type};base64,`;
+  if (prefix.length + Math.ceil(file.size / 3) * 4 > imageUrlLimit)
+    throw Error('图片过大，请选择较小的原图');
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }

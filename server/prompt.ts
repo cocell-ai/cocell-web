@@ -1,4 +1,4 @@
-import { imageLimit, imageUrlLimit, type ModelPreferences, type TextAttachment } from '../shared.ts';
+import { imageLimit, imageMimeTypes, imageUrlLimit, type ModelPreferences, type TextAttachment } from '../shared.ts';
 import { Problem } from './problem.ts';
 
 export type PromptInput = {
@@ -10,20 +10,20 @@ export type PromptInput = {
   configOptions?: { configId: string; value: string }[];
 };
 
-const jpeg = 'data:image/jpeg;base64,';
-
 export function preparePrompt({ text, image, images, file, configOptions, preferences }: PromptInput) {
   if (image !== undefined && images !== undefined) throw new Problem('请勿重复提交图片字段');
   const urls = images === undefined ? (image === undefined ? [] : [image]) : images;
   if (!Array.isArray(urls) || urls.length > imageLimit)
     throw new Problem('每条消息最多添加 ' + imageLimit + ' 张图片');
   const parts = urls.map((url) => {
-    if (typeof url !== 'string' || url.length > imageUrlLimit || !url.startsWith(jpeg))
+    const header = typeof url === 'string' && url.length <= imageUrlLimit
+      ? /^data:(image\/[a-z]+);base64,/.exec(url) : null;
+    if (!header || !imageMimeTypes.includes(header[1]))
       throw new Problem('图片格式或大小无效');
-    const data = url.slice(jpeg.length);
+    const data = url.slice(header[0].length);
     if (data.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data))
       throw new Problem('图片数据无效');
-    return { type: 'image' as const, data, mimeType: 'image/jpeg' };
+    return { type: 'image' as const, data, mimeType: header[1] };
   });
   if (typeof text !== 'string' || text.length > 120000 || (!text.trim() && !parts.length && !file))
     throw new Problem('请填写消息');

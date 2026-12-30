@@ -177,8 +177,8 @@ export async function create(target: string, agent: string, input: PromptInput) 
   return room.entry;
 }
 
-export async function draft(target: string, agent: string) {
-  projectFor(target, agent);
+export async function draft(target: string, agent: string, includeModels = false) {
+  const { cwd } = projectFor(target, agent);
   const worker = acquire(target, agent);
   try {
     const init = await worker.ready;
@@ -186,6 +186,7 @@ export async function draft(target: string, agent: string) {
     return {
       image: !!capabilities?.promptCapabilities?.image,
       embeddedContext: !!capabilities?.promptCapabilities?.embeddedContext,
+      models: includeModels ? await worker.draftModels(cwd, init) : undefined,
     };
   } finally {
     worker.inFlight--;
@@ -307,6 +308,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       const response = await api.request('session/new', params, deadline());
       if (worker.closed || r.closed) throw new Problem('Agent 已断开');
       r.options = response.configOptions ?? [];
+      worker.modelOptions = { cwd, result: Promise.resolve(r.options.filter(isModelOption)) };
       const text = first.text;
       const created = Date.now();
       worker.bind(
@@ -314,12 +316,22 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
         remember({ target, cwd, agent, sid: response.sessionId,
           title: (text.split('\n')[0] || first.file?.name || '[图片]').slice(0, 120), created, updated: created }),
       );
-      // Apply preferences only after ACP reports the new session's available options.
+      if (first.model !== undefined) {
+        const option = r.options.find(isModelOption);
+        if (!supportsConfigValue(option, first.model)) throw new Problem('所选模型已不可用，请重新选择');
+        if (option.currentValue !== first.model) {
+          await r.configure(option.id, first.model);
+          if (r.options.find((item) => item.id === option.id)?.currentValue !== first.model)
+            throw new Problem('Agent 未能切换到所选模型');
+        }
+      }
+      // Remembered preferences are best-effort. An explicit draft selection takes precedence.
       for (const category of ['model', 'effort'] as const) {
+        if (category === 'model' && first.model !== undefined) continue;
         const preference = first.preferences?.[category];
         if (typeof preference !== 'string') continue;
         const option = r.options.find((item) => category === 'model'
-          ? item.category === 'model' || item.id === 'model'
+          ? isModelOption(item)
           : item.category === 'thought_level' || item.id === 'reasoning_effort');
         if (option && supportsConfigValue(option, preference) && option.currentValue !== preference)
           await r.configure(option.id, preference);
@@ -415,6 +427,7 @@ class Worker {
   conn: ClientConnection;
   ready: Promise<InitializeResponse>;
   capabilities?: InitializeResponse['agentCapabilities'];
+  modelOptions?: { cwd: string; result: Promise<SelectOption[]> };
   supportsSteering = false;
   sessions = new Map<string, Room>();
   private closingSessions = new Map<string, Promise<unknown>>();
@@ -493,6 +506,26 @@ class Worker {
     });
     this.ready.catch(() => this.close('Agent 初始化失败'));
   }
+  draftModels(cwd: string, init: InitializeResponse) {
+    if (this.modelOptions?.cwd === cwd) return this.modelOptions.result;
+    const pending = this.conn.agent.request('session/new', { cwd, mcpServers: [] }, deadline())
+      .then(({ sessionId, configOptions }) => {
+        this.earlyCommands.delete(sessionId);
+        if (init.agentCapabilities?.sessionCapabilities?.close) {
+          void this.conn.agent.request('session/close', { sessionId }, deadline())
+            .catch(() => console.warn('ACP model discovery session close failed', this.key));
+        }
+        projectFor(this.target, this.agent, cwd);
+        return (configOptions ?? []).filter(isModelOption);
+      })
+      .catch((error) => {
+        if (this.modelOptions?.result === pending) this.modelOptions = undefined;
+        if (error instanceof Problem) throw error;
+        throw new Problem('无法读取可用模型，请重试', 503);
+      });
+    this.modelOptions = { cwd, result: pending };
+    return pending;
+  }
   bind(room: Room, entry: Entry) {
     if (this.closed) throw new Problem('Agent 已断开', 503);
     if (this.sessions.has(entry.sid)) throw new Problem('会话已通过另一入口打开，请先在原入口释放', 409);
@@ -531,8 +564,13 @@ class Worker {
     this.conn.close();
   }
 }
-function supportsConfigValue(option: SessionConfigOption | undefined, value: string):
-  option is Extract<SessionConfigOption, { type: 'select' }> {
+type SelectOption = Extract<SessionConfigOption, { type: 'select' }>;
+
+function isModelOption(option: SessionConfigOption): option is SelectOption {
+  return option.type === 'select' && (option.category === 'model' || option.id === 'model');
+}
+
+function supportsConfigValue(option: SessionConfigOption | undefined, value: string): option is SelectOption {
   return option?.type === 'select' && option.options.some((item) =>
     'options' in item ? item.options.some((choice) => choice.value === value) : item.value === value);
 }

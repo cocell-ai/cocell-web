@@ -32,6 +32,8 @@ export function Composer({
 }: Props) {
   const { id } = entry;
   const [error, setError] = useState('');
+  const [model, setModel] = useState<string>();
+  const draftModels = useRef<Options>([]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -40,6 +42,24 @@ export function Composer({
     };
   }, []);
   const settings: Load = async (configId, value) => {
+    if (!id) {
+      if (configId && value !== undefined) setModel(value);
+      else {
+        const { models } = await api<DraftInfo>('draft', {
+          target: entry.target, agent: entry.agent, modelOptions: true,
+        });
+        draftModels.current = models ?? [];
+      }
+      const chosen = value ?? model;
+      const preferred = chosen ?? preferences(entry).model;
+      return draftModels.current.map((option) => {
+        if (option.type !== 'select' || preferred === undefined) return option;
+        const supported = option.options.some((choice) => 'options' in choice
+          ? choice.options.some((item) => item.value === preferred)
+          : choice.value === preferred);
+        return supported || chosen !== undefined ? { ...option, currentValue: preferred } : option;
+      });
+    }
     const options = await api<Options>('options', { id, configId, value });
     if (configId) remember(entry, options, configId);
     return options;
@@ -95,6 +115,7 @@ export function Composer({
           text,
           images: images.length ? images : undefined,
           file,
+          model,
           preferences: preferences(entry),
         });
         try {
@@ -219,7 +240,7 @@ export function Composer({
             disabled={sending || reading || !!status}
           />
           <div className="grow" />
-          {!status && id && (
+          {!status && (
             <Settings disabled={state.busy || sending} onBusyChange={setChanging} load={settings} />
           )}
           {(!state.busy || (text && !state.queued)) && (
@@ -281,7 +302,7 @@ function remember(scope: Scope, options: Options, configId: string) {
   } catch {}
 }
 
-type DraftInfo = { image?: boolean; embeddedContext?: boolean };
+type DraftInfo = { image?: boolean; embeddedContext?: boolean; models?: Options };
 export function FirstMessage({
   target,
   agent,

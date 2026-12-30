@@ -1566,6 +1566,23 @@ input {
   }
 }
 
+.recent-project-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.recent-project-filter:has(:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+.recent-project-filter input {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
 .history-sync {
   margin: 6px 0 -8px;
   color: var(--muted);

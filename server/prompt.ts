@@ -6,11 +6,14 @@ export type PromptInput = {
   image?: string;
   images?: string[];
   file?: TextAttachment;
+  model?: string;
   preferences?: ModelPreferences;
   configOptions?: { configId: string; value: string }[];
 };
 
-export function preparePrompt({ text, image, images, file, configOptions, preferences }: PromptInput) {
+export function preparePrompt({ text, image, images, file, model, configOptions, preferences }: PromptInput) {
+  if (model !== undefined && (typeof model !== 'string' || !model.length || model.length > 512))
+    throw new Problem('无效的模型');
   if (image !== undefined && images !== undefined) throw new Problem('请勿重复提交图片字段');
   const urls = images === undefined ? (image === undefined ? [] : [image]) : images;
   if (!Array.isArray(urls) || urls.length > imageLimit)
@@ -27,7 +30,7 @@ export function preparePrompt({ text, image, images, file, configOptions, prefer
   });
   if (typeof text !== 'string' || text.length > 120000 || (!text.trim() && !parts.length && !file))
     throw new Problem('请填写消息');
-  return { text: text.trim(), images: parts, file, configOptions, preferences };
+  return { text: text.trim(), images: parts, file, model, configOptions, preferences };
 }
 
 export type FirstPrompt = ReturnType<typeof preparePrompt>;

@@ -1,12 +1,12 @@
 import { api, listDeviceProjects, listProjects, type DeviceInfo, type ProjectInfo } from '@cocell/cli/api';
 import type { DeviceStatus, Project } from '../shared.ts';
 import { chatOwner, localMode, socketPath } from './mode.ts';
-import { acpWorkspaces, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
+import { acpWorkspaces, acpWorkspaceTargets, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
 
-// The Connector can advertise aliases even when Web's CLI package predates the field.
-let catalog = new Map<string, ProjectInfo & { aliasFor?: string }>();
+let catalog = new Map<string, ProjectInfo>();
 let projectAgents = new Map<string, string[]>();
 let workspaces = acpWorkspaces();
+let workspaceTargets = acpWorkspaceTargets();
 export let devices: DeviceStatus[] = [];
 export let acpDiscoveryError = false;
 export function hasCommand(target: string, command: string) {
@@ -32,6 +32,7 @@ async function discover() {
     catalog = new Map(items.map((item) => [(chatOwner ?? item.device) + '/' + item.project, item]));
     projectAgents = acpProjects();
     workspaces = acpWorkspaces();
+    workspaceTargets = acpWorkspaceTargets();
     if (discoveredDevices) {
       devices = discoveredDevices.map(({ id, online }) => ({ id, online })).sort((a, b) => a.id.localeCompare(b.id));
     }
@@ -59,13 +60,17 @@ export function projectAt(target: string) {
   if (workspace) return { ...workspace, online: !acpDiscoveryError, agents };
 }
 
-export function chatProject(target: string) {
-  const alias = catalog.get(target);
-  if (!alias?.aliasFor) return target;
-  const resolved = (chatOwner ?? alias.device) + '/' + alias.aliasFor;
-  const backing = projectAt(resolved);
-  if (!isReadable(alias) || !backing?.online || catalog.get(resolved)?.aliasFor || backing.cwd !== alias.cwd) return;
-  return resolved;
+export function conversationTarget(target: string) {
+  const workspaceTarget = workspaceTargets.get(target);
+  if (!workspaceTarget) return target;
+  const project = projectAt(target);
+  const workspace = projectAt(workspaceTarget);
+  if (project?.online && workspace?.online && project.cwd === workspace.cwd) return workspaceTarget;
+}
+
+export function acceptsNewConversation(target: string) {
+  const status = catalog.get(target)?.lifecycle?.status;
+  return status === undefined || status === 'active';
 }
 
 export function projects(): Project[] {
@@ -73,7 +78,7 @@ export function projects(): Project[] {
     const online = !discoveryError && isReadable(p);
     return {
       target,
-      ...(p.aliasFor && { aliasFor: (chatOwner ?? p.device) + '/' + p.aliasFor }),
+      ...(workspaceTargets.has(target) && { conversationTarget: workspaceTargets.get(target) }),
       cwd: p.cwd,
       agents: online ? projectAgents.get(target) ?? [] : [],
       connected: !discoveryError && p.online,

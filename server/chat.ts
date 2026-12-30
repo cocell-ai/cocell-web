@@ -1,7 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import { PassThrough } from 'node:stream';
 import type { RecentPage, RecentSort } from '../shared.ts';
-import { chatProject, refresh } from './catalog.ts';
+import { acceptsNewConversation, conversationTarget, refresh } from './catalog.ts';
 import { Problem } from './problem.ts';
 import type { PromptInput } from './prompt.ts';
 import { streamEvents } from './response-encoding.ts';
@@ -74,8 +74,13 @@ export async function refreshChat() {
 export async function chatAction(action: string, b: PromptInput & Record<string, any>, signal: AbortSignal) {
   await refreshChat();
   signal.throwIfAborted();
-  const target = typeof b.target === 'string' ? chatProject(b.target) : '';
+  const source = typeof b.target === 'string' ? b.target : '';
+  if ((action === 'new' || action === 'draft') && !acceptsNewConversation(source))
+    throw new Problem('请从进行中的项目新建对话', 409);
+  const target = conversationTarget(source);
   if (target === undefined) throw new Problem('项目目录当前不可用', 503);
+  if ((action === 'new' || action === 'draft') && !acceptsNewConversation(target))
+    throw new Problem('请从进行中的项目新建对话', 409);
   if (action === 'new') return visible(await create(target, b.agent, b));
   if (action === 'draft') return draft(target, b.agent, b.modelOptions === true);
   if (action === 'skills' && !b.id) return draftSkills(target, b.agent);

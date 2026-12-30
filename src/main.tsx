@@ -725,6 +725,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
   const [lastAgents, setLastAgents] = useState<Partial<Record<string, string>>>({});
   const [projectTab, setProjectTab] = useState<'active' | 'completed' | 'archived'>('active');
   const [tab, setTab] = useState<'recent' | 'projects'>('recent');
+  const [onlyCurrentProject, setOnlyCurrentProject] = useState(false);
   const [recentSort, setRecentSort] = useState<RecentSort>(() => {
     try { return localStorage.getItem('cocell.recent-sort') === 'created' ? 'created' : 'updated'; }
     catch { return 'updated'; }
@@ -1095,7 +1096,10 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
     setSync({ target: current, agent: tool });
   }
   const available = !!project?.online && !!selected;
+  const currentProject = entry ? entry.target : project?.target;
+  const filterByProject = onlyCurrentProject && !!currentProject;
   const recent = sessions.filter((s) =>
+    (!filterByProject || s.target === currentProject) &&
     match(s.title + ' ' + deviceOf(s.target) + '/' + projectName(s.target) + ' ' + s.agent));
   const filtered = groups[projectTab].filter((p) => match(p.target));
   const onlineProjectCount = all.filter((p) => p.online).length;
@@ -1272,6 +1276,17 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
           />
         </div>
         {tab === 'recent' && (
+          <label className="recent-project-filter">
+            <input
+              type="checkbox"
+              checked={filterByProject}
+              disabled={!currentProject}
+              onChange={(e) => setOnlyCurrentProject(e.currentTarget.checked)}
+            />
+            只展示当前项目对话
+          </label>
+        )}
+        {tab === 'recent' && (
           <div className="history-sync">
             <button
               disabled={!all.some((p) => p.online)}
@@ -1350,7 +1365,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
             ) : (
               <div className="empty">
                 <MessagesSquare />
-                {query ? '未找到对话' : '暂无近期对话'}
+                {query ? '未找到对话' : filterByProject ? '暂无当前项目的近期对话' : '暂无近期对话'}
               </div>
             )
           ) : filtered.length ? (

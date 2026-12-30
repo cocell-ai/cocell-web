@@ -75,7 +75,7 @@ export async function chatAction(action: string, b: PromptInput & Record<string,
   await refreshChat();
   signal.throwIfAborted();
   if (action === 'new') return visible(await create(b.target, b.agent, b));
-  if (action === 'draft') return draft(b.target, b.agent);
+  if (action === 'draft') return draft(b.target, b.agent, b.modelOptions === true);
   if (action === 'skills' && !b.id) return draftSkills(b.target, b.agent);
   if (action === 'history/list') {
     if (b.cursor !== undefined && typeof b.cursor !== 'string') throw new Problem('无效的分页参数');

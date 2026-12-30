@@ -4,7 +4,7 @@ export const deviceWorkspaceScope = '@device';
 export type DeviceStatus = { id: string; online: boolean };
 export type Project = {
   target: string;
-  aliasFor?: string;
+  conversationTarget?: string;
   cwd: string;
   agents: string[];
   online: boolean;

@@ -9,13 +9,14 @@ import { deviceWorkspaceScope, type Project } from '../shared.ts';
 import { Problem } from './problem.ts';
 
 const name = '[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}';
+const projectName = new RegExp('^' + name + '$');
 const route = new RegExp('^' + name + '/' + name + '/' + name + '$');
 const workspaceRoute = new RegExp('^' + name + '/' + deviceWorkspaceScope + '/' + name + '$');
 const loopback = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
 type Workspace = Pick<Project, 'cwd' | 'capabilities'>;
-export type AcpEndpoint = { url: URL; token?: string; cert?: string; key?: string; socketPath?: string; workspace?: Workspace };
-type AcpRoute = { device: string; project: string; agent: string; cwd?: string; capabilities?: Project['capabilities'] };
+export type AcpEndpoint = { url: URL; token?: string; cert?: string; key?: string; socketPath?: string; workspace?: Workspace; workspaceProject?: string };
+type AcpRoute = { device: string; project: string; agent: string; cwd?: string; capabilities?: Project['capabilities']; workspaceProject?: string };
 
 export function parseAcpEndpoints(value?: string) {
   const endpoints = new Map<string, AcpEndpoint>();
@@ -62,6 +63,8 @@ export function gatewayEndpoints(routes: readonly AcpRoute[], base: string, toke
     if (route.test(path) || (cwd && workspaceRoute.test(path))) endpoints.set(path, {
       url: new URL('/v1/acp/' + path, url), token, cert, key,
       ...(cwd && { workspace: { cwd, ...(entry.capabilities && { capabilities: entry.capabilities }) } }),
+      ...(typeof entry.workspaceProject === 'string' && projectName.test(entry.workspaceProject) &&
+        { workspaceProject: entry.workspaceProject }),
     });
   }
   return endpoints;
@@ -112,6 +115,16 @@ export function acpWorkspaces() {
     if (endpoint.workspace) workspaces.set(path.slice(0, path.lastIndexOf('/')), endpoint.workspace);
   }
   return workspaces;
+}
+
+export function acpWorkspaceTargets() {
+  const targets = new Map<string, string>();
+  for (const [path, endpoint] of discovered) {
+    if (endpoint.workspaceProject) {
+      targets.set(path.slice(0, path.lastIndexOf('/')), path.slice(0, path.indexOf('/') + 1) + endpoint.workspaceProject);
+    }
+  }
+  return targets;
 }
 
 class AcpWebSocket extends WebSocket {

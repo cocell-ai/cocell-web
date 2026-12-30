@@ -1006,15 +1006,14 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
     };
   }, [changing, device]);
   const projects = all.filter((p) => p.status !== 'archived');
+  const activeProjects = projects.filter((p) => p.status === 'active');
   const groups = {
     active: projects.filter((p) => p.status !== 'completed'),
     completed: projects.filter((p) => p.status === 'completed'),
     archived: all.filter((p) => p.status === 'archived'),
   };
-  const project = all.find((p) => p.target === target) ||
-    projects.find((p) => p.online && p.status === 'active') ||
-    projects.find((p) => p.online) ||
-    projects[0];
+  const project = activeProjects.find((p) => p.target === target) ||
+    activeProjects.find((p) => p.online) || activeProjects[0];
   // Keep a draft on its original project when the catalog refreshes.
   useEffect(() => {
     if (project && !target && !entry) pick(project.target);
@@ -1096,7 +1095,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
     setSync({ target: current, agent: tool });
   }
   const available = !!project?.online && !!selected;
-  const currentProject = entry ? entry.target : project?.aliasFor ?? project?.target;
+  const currentProject = entry ? entry.target : project?.conversationTarget ?? project?.target;
   const filterByProject = onlyCurrentProject && !!currentProject;
   const recent = sessions.filter((s) =>
     (!filterByProject || s.target === currentProject) &&
@@ -1376,7 +1375,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                   disabled={
                     p.status === 'archived' || p.status === 'pending' || p.status === 'failed'
                   }
-                  onClick={() => newChat(p.target)}
+                  onClick={() => p.status === 'completed' ? showHistory(p.target) : newChat(p.target)}
                 >
                   <span className={'dot ' + (p.online ? 'live' : '')} />
                   <div className="grow">
@@ -1525,20 +1524,16 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                 <Mark />
               </div>
               <h1>新对话</h1>
-              {!project && deviceOnline && !groups.archived.length && (
+              {!project && deviceOnline && (
                 <NewProject key={device} device={device} submit={createProject} />
               )}
               {project && (
                 <>
                   <label htmlFor="project">项目</label>
                   <select id="project" value={project.target} onChange={(e) => select(e.target.value)}>
-                    {project.status === 'archived' && (
-                      <option value={project.target}>{projectName(project.target)} · 已归档</option>
-                    )}
-                    {projects.map((p) => (
+                    {activeProjects.map((p) => (
                       <option key={p.target} value={p.target}>
                         {projectName(p.target)}
-                        {p.status === 'completed' && ' · 已完成'}
                         {p.online ? '' : ' · 离线'}
                       </option>
                     ))}
@@ -1566,9 +1561,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
               {!available && (
                 <p className="warn">
                   {!project
-                    ? groups.archived.length
-                      ? '项目均已归档，可在项目列表中恢复。'
-                      : deviceOnline ? '请先新建项目。' : device ? '设备离线，请检查连接。' : '请选择设备。'
+                    ? deviceOnline ? '暂无进行中的项目。' : device ? '设备离线，请检查连接。' : '请选择设备。'
                     : !project.online
                       ? '项目离线，重连后可查看原生对话。'
                       : '请在 Connector 注册 codex-acp 或 claude-agent-acp 命令。'}
@@ -1598,7 +1591,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
               )}
               {notice && <small>{notice}</small>}
               {sessions
-                .filter((s) => s.target === (project?.aliasFor ?? project?.target) && s.agent === selected)
+                .filter((s) => s.target === (project?.conversationTarget ?? project?.target) && s.agent === selected)
                 .map((s) => (
                   <a className="row" href={'#' + sessionHash(s)} key={s.id}>
                     <div className="grow">

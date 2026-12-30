@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ApiError, openProjectDirectory, openProjectFile, proxyProjectService } from '@cocell/cli/api';
 import { filePreviewType, localService } from '../shared.ts';
-import { projects } from './catalog.ts';
+import { projectAt } from './catalog.ts';
 import { localMode, socketPath, webToken } from './mode.ts';
 import { Problem } from './problem.ts';
 
@@ -16,7 +16,7 @@ const key = webToken ?? randomBytes(32);
 let localPort: number | undefined;
 
 function portProject(target: string) {
-  const project = projects().find((p) => p.target === target);
+  const project = projectAt(target);
   if (!project?.online) throw new Problem('项目已离线，请刷新项目列表');
   if (!project.capabilities?.ports)
     throw new Problem('此项目未启用所需的预览能力');

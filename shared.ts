@@ -17,6 +17,7 @@ export type Project = {
 export type Entry = {
   id: string;
   target: string;
+  capabilities?: Project['capabilities'];
   cwd: string;
   agent: string;
   title: string;

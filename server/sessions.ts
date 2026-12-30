@@ -1,6 +1,7 @@
 import { openDeviceExec } from '@cocell/cli/api';
 import type { Entry, RecentSort } from '../shared.ts';
 import { chatAddress, chatDevice } from './chat-address.ts';
+import { projectAt } from './catalog.ts';
 import { socketPath } from './mode.ts';
 import { Problem } from './problem.ts';
 
@@ -80,7 +81,10 @@ export function markOpened(row: NativeEntry) {
 }
 
 export function visible({ id, target, cwd, agent, title, created, updated }: NativeEntry): Entry {
-  return { id, target, cwd, agent, title, created, updated };
+  const project = projectAt(target);
+  return { id, target, cwd, agent, title, created, updated,
+    ...(project?.online && project.cwd === cwd && project.capabilities && { capabilities: project.capabilities }),
+  };
 }
 
 export function recent(device: string, limit: number, sort: RecentSort, selected?: string, signal?: AbortSignal) {

@@ -3,7 +3,8 @@ import type { DeviceStatus, Project } from '../shared.ts';
 import { chatOwner, localMode, socketPath } from './mode.ts';
 import { acpDeviceWorkspaces, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
 
-let catalog = new Map<string, ProjectInfo>();
+// The Connector can advertise aliases even when Web's CLI package predates the field.
+let catalog = new Map<string, ProjectInfo & { aliasFor?: string }>();
 let projectAgents = new Map<string, string[]>();
 let deviceWorkspaces = new Map<string, string>();
 export let devices: DeviceStatus[] = [];
@@ -56,11 +57,22 @@ export function projectAt(target: string) {
   if (cwd) return { cwd, online: !acpDiscoveryError, agents };
 }
 
+export function chatProject(target: string) {
+  const alias = catalog.get(target);
+  if (!alias?.aliasFor) return target;
+  const resolved = (chatOwner ?? alias.device) + '/' + alias.aliasFor;
+  const backing = catalog.get(resolved);
+  if (discoveryError || !isReadable(alias) || !backing || backing.aliasFor ||
+      !isReadable(backing) || backing.cwd !== alias.cwd) return;
+  return resolved;
+}
+
 export function projects(): Project[] {
   return Array.from(catalog, ([target, p]): Project => {
     const online = !discoveryError && isReadable(p);
     return {
       target,
+      ...(p.aliasFor && { aliasFor: (chatOwner ?? p.device) + '/' + p.aliasFor }),
       cwd: p.cwd,
       agents: online ? projectAgents.get(target) ?? [] : [],
       connected: !discoveryError && p.online,

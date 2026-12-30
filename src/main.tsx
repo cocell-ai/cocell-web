@@ -1096,7 +1096,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
     setSync({ target: current, agent: tool });
   }
   const available = !!project?.online && !!selected;
-  const currentProject = entry ? entry.target : project?.target;
+  const currentProject = entry ? entry.target : project?.aliasFor ?? project?.target;
   const filterByProject = onlyCurrentProject && !!currentProject;
   const recent = sessions.filter((s) =>
     (!filterByProject || s.target === currentProject) &&
@@ -1598,7 +1598,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
               )}
               {notice && <small>{notice}</small>}
               {sessions
-                .filter((s) => s.target === project?.target && s.agent === selected)
+                .filter((s) => s.target === (project?.aliasFor ?? project?.target) && s.agent === selected)
                 .map((s) => (
                   <a className="row" href={'#' + sessionHash(s)} key={s.id}>
                     <div className="grow">

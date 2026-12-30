@@ -1,7 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import { PassThrough } from 'node:stream';
 import type { RecentPage, RecentSort } from '../shared.ts';
-import { refresh } from './catalog.ts';
+import { chatProject, refresh } from './catalog.ts';
 import { Problem } from './problem.ts';
 import type { PromptInput } from './prompt.ts';
 import { streamEvents } from './response-encoding.ts';
@@ -74,17 +74,19 @@ export async function refreshChat() {
 export async function chatAction(action: string, b: PromptInput & Record<string, any>, signal: AbortSignal) {
   await refreshChat();
   signal.throwIfAborted();
-  if (action === 'new') return visible(await create(b.target, b.agent, b));
-  if (action === 'draft') return draft(b.target, b.agent, b.modelOptions === true);
-  if (action === 'skills' && !b.id) return draftSkills(b.target, b.agent);
+  const target = typeof b.target === 'string' ? chatProject(b.target) : '';
+  if (target === undefined) throw new Problem('项目目录当前不可用', 503);
+  if (action === 'new') return visible(await create(target, b.agent, b));
+  if (action === 'draft') return draft(target, b.agent, b.modelOptions === true);
+  if (action === 'skills' && !b.id) return draftSkills(target, b.agent);
   if (action === 'history/list') {
     if (b.cursor !== undefined && typeof b.cursor !== 'string') throw new Problem('无效的分页参数');
-    return history(b.target, b.agent, b.cursor);
+    return history(target, b.agent, b.cursor);
   }
   if (action === 'open') {
     if (typeof b.sid !== 'string' || !b.sid || b.sid.length > 512)
       throw new Problem('无效的原生会话 ID');
-    return importConversation(b.target, b.agent, b.sid);
+    return importConversation(target, b.agent, b.sid);
   }
   const row = await requireEntry(b.id, signal);
   if (action === 'resume') {

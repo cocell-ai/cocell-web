@@ -1494,7 +1494,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
       {entry ? (
         <Chat
           key={entry.id}
-          capabilities={home.projects.find((p) => p.target === entry.target)?.capabilities}
+          capabilities={entry.capabilities ?? home.projects.find((p) => p.target === entry.target)?.capabilities}
           drawer={navOpen}
           entry={entry}
           onEntry={openedConversation}

@@ -1,12 +1,12 @@
 import { api, listDeviceProjects, listProjects, type DeviceInfo, type ProjectInfo } from '@cocell/cli/api';
 import type { DeviceStatus, Project } from '../shared.ts';
 import { chatOwner, localMode, socketPath } from './mode.ts';
-import { acpDeviceWorkspaces, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
+import { acpWorkspaces, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
 
 // The Connector can advertise aliases even when Web's CLI package predates the field.
 let catalog = new Map<string, ProjectInfo & { aliasFor?: string }>();
 let projectAgents = new Map<string, string[]>();
-let deviceWorkspaces = new Map<string, string>();
+let workspaces = acpWorkspaces();
 export let devices: DeviceStatus[] = [];
 export let acpDiscoveryError = false;
 export function hasCommand(target: string, command: string) {
@@ -31,7 +31,7 @@ async function discover() {
     ]);
     catalog = new Map(items.map((item) => [(chatOwner ?? item.device) + '/' + item.project, item]));
     projectAgents = acpProjects();
-    deviceWorkspaces = acpDeviceWorkspaces();
+    workspaces = acpWorkspaces();
     if (discoveredDevices) {
       devices = discoveredDevices.map(({ id, online }) => ({ id, online })).sort((a, b) => a.id.localeCompare(b.id));
     }
@@ -52,18 +52,19 @@ export function projectAt(target: string) {
   const item = catalog.get(target);
   if (discoveryError) return;
   const agents = projectAgents.get(target) ?? [];
-  if (item) return { cwd: item.cwd, online: isReadable(item), agents };
-  const cwd = deviceWorkspaces.get(target);
-  if (cwd) return { cwd, online: !acpDiscoveryError, agents };
+  if (item) return { cwd: item.cwd, online: isReadable(item), agents,
+    ...(item.capabilities && { capabilities: item.capabilities }),
+  };
+  const workspace = workspaces.get(target);
+  if (workspace) return { ...workspace, online: !acpDiscoveryError, agents };
 }
 
 export function chatProject(target: string) {
   const alias = catalog.get(target);
   if (!alias?.aliasFor) return target;
   const resolved = (chatOwner ?? alias.device) + '/' + alias.aliasFor;
-  const backing = catalog.get(resolved);
-  if (discoveryError || !isReadable(alias) || !backing || backing.aliasFor ||
-      !isReadable(backing) || backing.cwd !== alias.cwd) return;
+  const backing = projectAt(resolved);
+  if (!isReadable(alias) || !backing?.online || catalog.get(resolved)?.aliasFor || backing.cwd !== alias.cwd) return;
   return resolved;
 }
 

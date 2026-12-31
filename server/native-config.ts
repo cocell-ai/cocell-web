@@ -22,8 +22,19 @@ function configuration() {
 
 const configured = configuration();
 
+// An explicit Web allow-list takes precedence. Unconfigured devices can opt in
+// by registering the manager and the corresponding native proxy commands.
+const managed = new Map<string,string[]>();
+export function discoverManaged(rows: {id:string; commands?: string[]}[]) {
+  managed.clear();
+  for (const row of rows) {
+    if (!row.commands?.includes('cocell-manager')) continue;
+    managed.set(row.id, [...commands].filter(([,cmd]) => row.commands!.includes(cmd)).map(([name])=>name));
+  }
+}
 export function nativeAgents(target: string) {
-  return configured.get(target.split('/')[0]);
+  const device = target.split('/')[0];
+  return configured.get(device) ?? managed.get(device);
 }
 
 export function nativeCommand(target: string, agent: string) {

@@ -12,6 +12,8 @@ import {
 import { api } from './api';
 import type { Project } from '../shared.ts';
 import './devices.css';
+import { Batch, ConfirmJob, Maintenance, Summary, useOverview } from './Maintenance';
+import type { Component, Action as MaintenanceAction } from './maintenance';
 
 declare const __WEB_VERSION__: string | null;
 const webVersionLabel = __WEB_VERSION__?.replace(/^([a-f0-9]{7})[a-f0-9]{33}$/, '$1');
@@ -20,6 +22,7 @@ type Device = {
   id: string;
   role: 'normal' | 'admin';
   online: boolean;
+  commands?: string[];
   lastSeenAt: string | null;
   revokedAt: string | null;
 };
@@ -83,6 +86,9 @@ export function DevicePairing({ code }: { code: string }) {
 export function Devices({ projects, refresh }: { projects: Project[]; refresh: () => void }) {
   const [items, setItems] = useState<Device[]>();
   const [edit, setEdit] = useState<Edit>();
+  const targets = (items ?? []).filter(d => d.online && !d.revokedAt && d.commands?.includes('cocell-manager')).map(d => d.id);
+  const overview = useOverview(targets.join('/'));
+  const [job, setJob] = useState<{devices: string[]; component: Component; action: MaintenanceAction}>();
   const [expanded, setExpanded] = useState('');
   const [receipt, setReceipt] = useState<{ id: string; token: string }>();
   const [copied, setCopied] = useState(false);
@@ -168,6 +174,7 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
           disabled={loading || busy}
           onClick={() => {
             void list();
+            overview.refresh();
             refresh();
           }}
         >
@@ -194,6 +201,8 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
       {error && !edit && <p role="alert">{error}</p>}
       {!items && loading && <p role="status">加载中…</p>}
       {items?.length === 0 && <div className="empty">还没有设备</div>}
+      <Batch devices={targets} info={overview.info} open={setJob} />
+      {job && <ConfirmJob request={job} info={overview.info} close={() => setJob(undefined)} refresh={overview.refresh}/>}
       {items?.map((d) => {
         const open = expanded === d.id;
         const count = projects.filter((p) => p.target.split('/')[0] === d.id).length;
@@ -213,6 +222,7 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
                   {admin && <ShieldCheck />}
                   {admin ? '管理员' : '普通设备'} · {count} 个项目
                 </span>
+                {overview.info[d.id] && !overview.error[d.id] && <Summary data={overview.info[d.id]} />}
               </span>
               <span className="device-status">
                 <span className={'dot ' + (d.online && !d.revokedAt ? 'live' : '')} />
@@ -220,6 +230,12 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
               </span>
               <MoreHorizontal />
             </button>
+            {open && d.online && !d.revokedAt && (
+              !targets.includes(d.id) ? <p className="manager-note">此设备尚未注册管理器。在设备上运行 <code>node manager.mjs install</code> 后执行 <code>cocell restart</code>。</p> :
+              overview.error[d.id] ? <p role="alert" className="manager-note">{overview.error[d.id]}</p> :
+              overview.info[d.id] ? <Maintenance device={d.id} info={overview.info[d.id]} targets={targets} open={setJob} refresh={overview.refresh}/> :
+              <p role="status" className="manager-note">读取设备信息…</p>
+            )}
             {open && (
               <div className="device-options">
                 <small>

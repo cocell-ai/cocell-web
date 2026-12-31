@@ -13,6 +13,8 @@
   "dependencies": {
     "@cocell/acp-chat": "link:../acp-chat",
     "@cocell/cli": "link:../co-cell",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "highlight.js": "^11.12.0",
     "httpxy": "0.5.5",
     "lucide-react": "^0.545.0",

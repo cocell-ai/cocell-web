@@ -542,8 +542,6 @@
 }
 
 @media(max-width:760px) {
-  .chat .reading-mode {flex:none; min-height:38px; padding:0 7px; font-size:12px; color:var(--muted,#59634a);background:transparent}
-  .chat .reading-mode[aria-pressed=true] {color:#465433; font-weight:600}
   .chat .mobile-approval {max-height:min(38dvh, calc(var(--visible-height, 100dvh) * .38)); overflow:auto; overscroll-behavior:contain; margin-bottom:6px}
   .chat .mobile-approval .acp-question {margin:0; padding:10px; overflow-wrap:anywhere}
   .chat .mobile-approval pre {overflow:auto;max-height:16dvh;color:#343a2e;white-space:pre-wrap;overflow-wrap:anywhere}

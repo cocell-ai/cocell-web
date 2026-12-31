@@ -126,7 +126,7 @@ function projectImage(entry: Entry, src: string) {
   try {
     const name = decodeURIComponent(src.split(/[?#]/, 1)[0]);
     const root = entry.cwd.replace(/\/+$/, '') + '/';
-    const path = name.startsWith(root) ? name.slice(root.length) : name;
+    const path = (name.startsWith(root) ? name.slice(root.length) : name).replace(/^(?:\.\/)+/, '');
     if (path.startsWith('/') || path.includes('\\') || path.includes('\0') || path.split('/').includes('..')) return;
     if (!filePreviewType(path)?.startsWith('image/')) return;
     return '/api/file?' + new URLSearchParams({ target: entry.target, path, inline: '1' });
@@ -184,7 +184,6 @@ function Chat({
   const [recent] = useState(()=>reading(initialEntry.id));
   const [items, setItems] = useState<Message[]>(recent?.items ?? []);
   const [mobile,setMobile] = useState(()=>matchMedia('(max-width:760px)').matches);
-  const [compact,setCompact] = useState(()=>{try{return localStorage.getItem('cocell.compact')!=='off'}catch{return true}});
   const [unread,unreadCount]=useState(0);
   const currentItems=useRef(items);
   const earlier=useRef<OlderPages>(recent?.older);
@@ -232,8 +231,10 @@ function Chat({
   },[id,recent]);
   const preview = useRef<(location: PreviewLocation) => void>(null);
   function follow(e: React.MouseEvent<HTMLElement>) {
-    const href = (e.target as Element).closest('a')?.getAttribute('href');
-    if (!href) return;
+    const link = (e.target as Element).closest('a');
+    const href = link?.dataset.sourceHref ?? link?.getAttribute('href');
+    // Original-image links already point to the serving endpoint.
+    if (!href || href.startsWith('/api/file?') || href.startsWith('/api/detail?')) return;
     const service = localService(href);
     if (service) {
       e.preventDefault();
@@ -700,9 +701,6 @@ function Chat({
         </div>
         {entry.target && !entry.target.endsWith('/' + deviceWorkspaceScope) &&
           <Preview ref={preview} target={entry.target} capabilities={capabilities} />}
-        {mobile && <button className="reading-mode" aria-label={compact?'切换完整阅读':'切换精简阅读'} aria-pressed={compact}
-          onClick={()=>{setCompact(!compact);try{localStorage.setItem('cocell.compact',compact?'off':'on')}catch{}}}>
-          {compact?'精简':'完整'}</button>}
         {state.canRelease && !resuming && !status && (
           <button className="icon" aria-label="释放给原生客户端" title="释放给原生客户端"
             disabled={releasing} onClick={() => void release()}>
@@ -757,7 +755,7 @@ function Chat({
           )}
           {older && olderError && <small role="alert">{olderError}</small>}
           <div className="acp-chat transcript">
-            <Transcript items={items} pending={state.questions} groupActivity compact={mobile && compact}
+            <Transcript items={items} pending={state.questions} groupActivity compact={mobile}
               resolveImage={resolveImage}
               renderAsyncPrompt={(item) => (
                 <AsyncQuestion key={id + item.callId} id={id} item={item}
@@ -776,7 +774,7 @@ function Chat({
             ))}
           </div>
           {state.busy && !state.questions.length && (
-            <GenerationStatus items={items} compact={mobile && compact}/>
+            <GenerationStatus items={items} compact={mobile}/>
           )}
         </article>
       </div>

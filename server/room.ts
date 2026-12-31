@@ -4,7 +4,7 @@ import { NativeRpc } from './native-rpc.ts';
 import { claudeAdapter } from './native-claude.ts';
 import { codexAdapter } from './native-codex.ts';
 import { socketPath } from './mode.ts';
-import type { NativeHooks } from './native-types.ts';
+import type { NativeAdapter, NativeHooks } from './native-types.ts';
 import { randomUUID } from 'node:crypto';
 import type { SessionUpdate, SessionConfigOption, ElicitationSchema, ElicitationContentValue } from '@cocell/acp-chat';
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
@@ -13,6 +13,7 @@ import type { AsyncPrompt, ConversationHistory, EventData, Question, Skill } fro
 import { discoveryError, projectAt, refreshWorkspace } from './catalog.ts';
 import { change, markOpened, remember, visible, type NativeEntry as Entry } from './sessions.ts';
 import { preparePrompt, promptParts, type FirstPrompt, type PromptInput } from './prompt.ts';
+import { summary } from './compact.ts';
 import { transcriptPage, TranscriptVersions } from './transcript-window.ts';
 import { Problem } from './problem.ts';
 
@@ -123,15 +124,75 @@ class NativeSessionInUse extends Problem {
   }
 }
 
-export async function conversation(e: Entry, cursor?: string, windowed = false, version?: number): Promise<ConversationHistory> {
+// The native cursor selects a batch. end pages within that batch when one turn
+// exceeds the browser's byte or message budget. No reader owns a live session.
+type HistoryCursor = { cursor?: string; end?: number; anchor?: string };
+function decodeCursor(value?: string): HistoryCursor {
+  if (!value) return {};
+  try {
+    if (!value.startsWith('h.')) throw Error();
+    const { cursor, end, anchor } = JSON.parse(Buffer.from(value.slice(2), 'base64url').toString());
+    if ((cursor !== undefined && typeof cursor !== 'string') ||
+        (end !== undefined && (!Number.isSafeInteger(end) || end < 1)) ||
+        (anchor !== undefined && typeof anchor !== 'string') || (!cursor && !end)) throw Error();
+    return { cursor, end, anchor };
+  } catch {
+    throw new Problem('对话分页已更新，请刷新后重试', 409);
+  }
+}
+
+async function storedHistory(e: Entry, token?: string, signal?: AbortSignal, compact = false): Promise<ConversationHistory | undefined> {
+  const position = decodeCursor(token);
+  const worker = acquire(e.target, e.agent);
+  const timeout = AbortSignal.timeout(30000);
+  const cancel = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    await worker.ready;
+    const snapshot = new Room(worker, true);
+    const seen = new Set<string>();
+    snapshot.entry = e;
+    for (;;) {
+      cancel.throwIfAborted();
+      const result = await worker.read({ sessionId: e.sid, cwd: e.cwd, cursor: position.cursor }, {
+        update: (_, update) => snapshot.update(update),
+        prompt: (_, prompt) => snapshot.addPrompt(prompt),
+        receipt: (_, text) => snapshot.receiveReply(text),
+      }, cancel);
+      projectFor(e.target, e.agent, e.cwd);
+      if (result.active) return;
+      if ((position.anchor && result.anchor !== position.anchor) || (position.end ?? 0) > snapshot.items.length)
+        throw new Problem('对话分页已更新，请刷新后重试', 409);
+      if (!snapshot.items.length && result.next) {
+        if (seen.has(result.next) || position.cursor === result.next) throw new Problem('无效的历史分页', 502);
+        seen.add(result.next);
+        position.cursor = result.next;
+        continue;
+      }
+      const page = transcriptPage(snapshot.items, position.end, compact ? summary(e.id, token) : undefined);
+      const next = page.start ? { cursor: position.cursor, end: page.start, anchor: result.anchor } :
+        result.next ? { cursor: result.next } : undefined;
+      return { entry: visible(e), items: page.items, released: e.released || undefined,
+        next: next && 'h.' + Buffer.from(JSON.stringify(next)).toString('base64url') };
+    }
+  } catch (error) {
+    if (error instanceof Problem) throw error;
+    throw new Problem('无法读取原生对话历史，请重试', timeout.aborted ? 504 : 503);
+  } finally {
+    worker.inFlight--;
+  }
+}
+
+export async function conversation(e: Entry, cursor?: string, windowed = false, version?: number,
+  signal?: AbortSignal, compact = false): Promise<ConversationHistory> {
   projectFor(e.target, e.agent, e.cwd);
   let room = active(e.id);
-  if (!room && !cursor) {
-    try {
-      room = await resumeRoom(e);
-    } catch (error) {
-      if (!(error instanceof NativeSessionInUse)) throw error;
-    }
+  if (!room && windowed) {
+    const page = await storedHistory(e, cursor, signal, compact);
+    if (page) return page;
+    if (cursor) throw new Problem('对话正在更新，请刷新后重试', 409);
+    // A live turn needs its stream and outstanding permission requests reattached.
+    signal?.throwIfAborted();
+    room = await resumeRoom(e);
   }
   const current = room?.entry ?? e;
   const base = { entry: visible(current), liveId: room?.liveId, released: current.released || undefined };
@@ -150,7 +211,7 @@ export async function conversation(e: Entry, cursor?: string, windowed = false, 
       throw new Problem('更早的消息正在更新，请重试', 409);
   }
   if (!room) return { ...base, items: [], start: 0, version: 0 };
-  const page = transcriptPage(room.items, end);
+  const page = transcriptPage(room.items, end, compact ? summary(e.id,cursor) : undefined);
   return { ...base, ...page, version: room.versions.current,
     next: page.start ? room.liveId + '.' + page.start : undefined };
 }
@@ -160,7 +221,11 @@ export async function resumeRoom(entry: Entry, first?: FirstPrompt) {
   if (room?.readOnly && first) { room.close(); room = undefined; }
   if (room?.isReleasing) throw new Problem('会话正在释放，请稍后重试', 409);
   const current = room ?? loading.get(entry.id);
-  if (current) return current;
+  if (current) {
+    const loaded = await current;
+    if (loaded.readOnly && first) throw new NativeSessionInUse();
+    return loaded;
+  }
   const pending = start(entry.target, entry.agent, entry, first).finally(() => loading.delete(entry.id));
   loading.set(entry.id, pending);
   return pending;
@@ -340,7 +405,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       const response = await api.request('session/new', { cwd }, deadline());
       if (worker.closed || r.closed) throw new Problem('Agent 已断开');
       r.options = response.configOptions ?? [];
-      worker.modelOptions = { cwd, result: Promise.resolve(r.options.filter(isModelOption)) };
+      worker.modelOptions = { cwd, result: Promise.resolve(r.options.filter((o): o is SelectOption => o.type === 'select')) };
       const text = first.text;
       const created = Date.now();
       worker.bind(
@@ -370,8 +435,10 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
       }
       for (const { configId, value } of first.configOptions ?? []) {
         const option = r.options.find((item) => item.id === configId);
-        if (option && supportsConfigValue(option, value) && option.currentValue !== value)
-          await r.configure(configId, value);
+        if (!supportsConfigValue(option, value)) throw new Problem('所选会话设置已不可用，请重新选择');
+        if (option.currentValue !== value) await r.configure(configId, value);
+        if (r.options.find((item) => item.id === configId)?.currentValue !== value)
+          throw new Problem('Agent 未能应用所选会话设置');
       }
       await markOpened(r.entry);
       r.send(first);
@@ -414,9 +481,25 @@ function acquire(target: string, agent: string) {
     worker = new Worker(target, agent, key);
   }
   shared.set(key, worker);
+  worker.lastUsed = Date.now();
   worker.inFlight++;
   return worker;
 }
+
+const idleTimeout = 30 * 60_000;
+function expireIdle() {
+  const cutoff = Date.now() - idleTimeout;
+  for (const room of rooms.values()) {
+    if (room.last > cutoff || !room.canRelease || room.asyncWaiting) continue;
+    if (room.items.some((item) => item.kind === 'child' &&
+        (item.child.state?.state === 'running' || item.child.state?.state === 'requires_action'))) continue;
+    room.close();
+  }
+  for (const worker of shared.values()) {
+    if (worker.idle && worker.lastUsed <= cutoff) worker.close();
+  }
+}
+setInterval(expireIdle, 30_000).unref();
 
 export async function reconcileWorkers() {
   if (discoveryError) return;
@@ -453,6 +536,8 @@ class Worker {
   // Some agents publish their commands before session/new returns its session ID.
   private earlyCommands = new Map<string, SessionUpdate>();
   closed = false;
+  readonly read: NativeAdapter['read'];
+  lastUsed = Date.now();
   readonly target: string;
   readonly agent: string;
   readonly key: string;
@@ -511,6 +596,7 @@ class Worker {
     if (!command) throw new Problem('该设备未配置此 Agent', 403);
     const rpc = new NativeRpc(target.split('/')[0], command, socketPath);
     const adapter = command === 'codex-app-server' ? codexAdapter(rpc, hooks) : claudeAdapter(rpc, hooks);
+    this.read = adapter.read;
     this.conn = {
       signal: rpc.signal,
       close: () => rpc.close(),
@@ -541,7 +627,7 @@ class Worker {
             .catch(() => console.warn('Model discovery session close failed', this.key));
         }
         projectFor(this.target, this.agent, cwd);
-        return (configOptions ?? []).filter(isModelOption);
+        return (configOptions ?? []).filter((o): o is SelectOption => o.type === 'select');
       })
       .catch((error) => {
         if (this.modelOptions?.result === pending) this.modelOptions = undefined;
@@ -602,7 +688,9 @@ function supportsConfigValue(option: SessionConfigOption | undefined, value: str
 
 export class Room {
   worker: Worker;
-  constructor(worker: Worker) {
+  private readonly snapshotOnly: boolean;
+  constructor(worker: Worker, snapshotOnly = false) {
+    this.snapshotOnly = snapshotOnly;
     this.worker = worker;
   }
   get conn() {
@@ -618,6 +706,7 @@ export class Room {
     const { items, turnStart } = reduceEvent({ ...initialState, ...this.transcript,
       pending: request ? [request] : initialState.pending }, event);
     this.transcript = { items, turnStart };
+    if (this.snapshotOnly) return;
     if (old === this.items) return this.emit();
     let from = 0;
     while (from < old.length && old[from] === this.items[from]) from++;
@@ -718,6 +807,7 @@ export class Room {
   options: SessionConfigOption[] = [];
   changing = false;
   async configure(configId: string, value: string) {
+    if (this.readOnly) throw new NativeSessionInUse();
     const option = this.options.find((o) => o.id === configId);
     if (this.busy || this.steering || this.changing || this.releasing) throw new Problem('请等待当前操作完成');
     if (!supportsConfigValue(option, value)) throw new Problem('这个选项不可用');
@@ -729,6 +819,7 @@ export class Room {
         deadline(),
       );
       this.options = result.configOptions;
+      this.last = Date.now();
     } catch {
       throw new Problem('Agent 未能切换设置');
     } finally {
@@ -980,6 +1071,7 @@ export class Room {
     };
   }
   emit(from = Infinity) {
+    if (this.snapshotOnly) return;
     this.last = Date.now();
     this.versions.change(from);
     this.dirty = Math.min(this.dirty, from);

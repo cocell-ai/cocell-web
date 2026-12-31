@@ -4,6 +4,8 @@ import { Socket } from 'node:net';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
+import { sendOnce } from './send-once.ts';
+import { detail } from './compact.ts';
 import { encodedJSON } from './response-encoding.ts';
 import { projects, devices, refresh, discoveryError } from './catalog.ts';
 import { openDatabase, webLogins } from './storage.ts';
@@ -93,6 +95,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const appFile = path === '/api/version' ? '/version.json' : path;
   const appFileType = path === '/api/version'
     ? 'application/json; charset=utf-8'
+    : path === '/sw.js' ? 'text/javascript; charset=utf-8'
     : path === '/manifest.webmanifest' ? 'application/manifest+json'
       : path === '/apple-touch-icon.png' || /^\/icons\/icon-(192|512)\.png$/.test(path) ? 'image/png'
         : undefined;
@@ -203,6 +206,18 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     await refreshIfOffline(device);
     return events(res, device, id, url.searchParams, caller.signal, session ? digest(session) : undefined, req.headers['accept-encoding']);
   }
+  if (req.method === 'GET' && path === '/api/detail') {
+    const id = url.searchParams.get('id') || '';
+    const device = chatDevice(id);
+    if (!allowedDevice(device)) throw new Problem('找不到对话',404);
+    await refreshIfOffline(device);
+    if (!devices.some(d=>d.id===device && d.online)) throw new Problem('设备不可用',503);
+    return detail(req,res,url.searchParams,async () => {
+      url.searchParams.set('compact','1');
+      url.searchParams.set('window','1');
+      await chatHistory(id,url.searchParams,caller.signal);
+    });
+  }
   if (req.method === 'GET' && path === '/api/history') {
     const id = url.searchParams.get('selected') || '';
     const device = chatDevice(id);
@@ -277,7 +292,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const device = addressed ? chatDevice(b.id) : targetDevice(b.target);
   if (!allowedDevice(device))
     throw new Problem(addressed ? '找不到对话，请从原生对话列表重新打开' : '无效的项目');
-  return json(res, await chatAction(action, b, caller.signal));
+  return json(res, await sendOnce(session ? digest(session) : 'local',action,b,()=>chatAction(action,b,caller.signal)));
 }
 const server = createServer((req, res) => {
   void handle(req, res).catch((err) => {

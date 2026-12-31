@@ -6,8 +6,8 @@ import { X, ListPlus, FileText, Sparkles } from 'lucide-react';
 import { ArrowUp, LoaderCircle, Square } from 'lucide-react';
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import type { SessionConfigOption } from '@cocell/acp-chat';
-import { api } from './api';
-import type { Entry, ModelPreferences, State } from '../shared';
+import { api, ApiError } from './api';
+import { modelSettings, speedSetting, type ModelChoice, type Entry, type ModelPreferences, type State } from '../shared';
 import { deviceOf } from './AgentPicker';
 type Scope = Pick<Entry, 'target' | 'agent'>;
 type Options = SessionConfigOption[];
@@ -33,6 +33,7 @@ export function Composer({
   const { id } = entry;
   const [error, setError] = useState('');
   const [model, setModel] = useState<string>();
+  const draftSettings = useRef(new Map<string, string>());
   const draftModels = useRef<Options>([]);
   const mounted = useRef(true);
   useEffect(() => {
@@ -43,22 +44,46 @@ export function Composer({
   }, []);
   const settings: Load = async (configId, value) => {
     if (!id) {
-      if (configId && value !== undefined) setModel(value);
-      else {
+      if (!configId) {
         const { models } = await api<DraftInfo>('draft', {
           target: entry.target, agent: entry.agent, modelOptions: true,
         });
         draftModels.current = models ?? [];
       }
-      const chosen = value ?? model;
-      const preferred = chosen ?? preferences(entry).model;
-      return draftModels.current.map((option) => {
-        if (option.type !== 'select' || preferred === undefined) return option;
-        const supported = option.options.some((choice) => 'options' in choice
-          ? choice.options.some((item) => item.value === preferred)
-          : choice.value === preferred);
-        return supported || chosen !== undefined ? { ...option, currentValue: preferred } : option;
-      });
+      const option = draftModels.current.find((o) => o.id === 'model');
+      if (option?.type !== 'select') return draftModels.current;
+      const choices = option.options.flatMap((choice) => 'options' in choice ? choice.options : [choice]);
+      const saved = preferences(entry);
+      const chosen = configId === 'model' ? value : model ?? saved.model;
+      const current = choices.find((choice) => choice.value === chosen)?.value ?? option.currentValue;
+      const initial = draftModels.current.find((o) => o.id === 'reasoning_effort');
+      const initialEffort = initial?.type === 'select' ? initial.currentValue : undefined;
+      const effort = configId === 'reasoning_effort' ? value :
+        draftSettings.current.get('reasoning_effort') ?? saved.effort ?? initialEffort;
+      const settings = modelSettings(choices, current, effort);
+      if (configId === 'model') {
+        setModel(current);
+        draftSettings.current.delete('reasoning_effort');
+      }
+      if (configId === 'reasoning_effort') remember(entry, settings, configId);
+      if (configId && value && configId !== 'model')
+        draftSettings.current.set(configId, value);
+      const selected = choices.find((choice) => choice.value === current) as ModelChoice | undefined;
+      for (const extra of draftModels.current) {
+        if (extra.type !== 'select' || ['model', 'reasoning_effort'].includes(extra.id)) continue;
+        if (extra.id === 'fast_mode' && !selected?.fast) {
+          draftSettings.current.delete(extra.id);
+          continue;
+        }
+        const options = extra.options.filter((item) => 'options' in item || item.value !== 'auto' || selected?.autoMode);
+        const requested = draftSettings.current.get(extra.id);
+        if (requested && !options.some((item) => 'value' in item && item.value === requested))
+          draftSettings.current.delete(extra.id);
+        settings.push({ ...extra, options, currentValue: draftSettings.current.get(extra.id) ?? extra.currentValue });
+      }
+      if (selected?.fast && !settings.some((item) => item.id === 'fast_mode'))
+        settings.push(speedSetting(draftSettings.current.get('fast_mode') === 'on'));
+      return settings;
     }
     const options = await api<Options>('options', { id, configId, value });
     if (configId) remember(entry, options, configId);
@@ -103,33 +128,40 @@ export function Composer({
     el.style.height = el.scrollHeight + 'px';
   }, [area, draft]);
   // On mobile, blurring the textarea can move the target before pointerup.
-  function keepInputFocus(event: React.PointerEvent<HTMLButtonElement>) {
+  function keepInputFocus(event: React.PointerEvent<HTMLElement>) {
     if (document.activeElement === area.current) event.preventDefault();
   }
-  async function send(enqueue = queue) {
+  type Attempt = {requestId?:string; action:string; payload:object; draft:string; text:string; images:string[]; file:typeof file; at:number};
+  const [retry,setRetry]=useState<Attempt>();
+  const pendingRetry=retry && retry.draft===draft && retry.text===text && retry.images===images && retry.file===file ? retry : undefined;
+  useEffect(()=>{if(retry && !pendingRetry)setRetry(undefined)},[retry,pendingRetry]);
+  async function send(enqueue = queue, previous = pendingRetry) {
     if (cannotSend) return;
     setSending(true);
     setError('');
+    const source = location.hash;
+    const payload = !id ? {
+      target: entry.target, agent: entry.agent, text, images:images.length?images:undefined,file,model,
+      preferences:preferences(entry),
+      configOptions:Array.from(draftSettings.current,([configId,value])=>({configId,value})),
+    } : enqueue ? {id,text} : {id,text,images:images.length?images:undefined,file};
+    const requestId = globalThis.crypto?.randomUUID?.();
+    const attempt = previous ?? {requestId,action:!id?'new':enqueue?'queue':'send',
+      payload,draft,text,images,file,at:Date.now()};
     try {
+      if (previous && Date.now()-previous.at>540000) {
+        setRetry(undefined);
+        setError('重试已过期，请核对历史后再发送');
+        return;
+      }
+      const result=await api<Entry>(attempt.action,{...attempt.payload,requestId:attempt.requestId},
+        AbortSignal.timeout(hasAttachment?180000:45000));
+      setRetry(undefined);
       if (!id) {
-        const source = location.hash;
-        const result = await api<Entry>('new', {
-          target: entry.target,
-          agent: entry.agent,
-          text,
-          images: images.length ? images : undefined,
-          file,
-          model,
-          preferences: preferences(entry),
-        });
         try {
           if (localStorage.getItem(draftKey) === draft) localStorage.removeItem(draftKey);
         } catch {}
         if (mounted.current && source === location.hash) created?.(result);
-      } else if (enqueue) {
-        await api('queue', { id, text });
-      } else {
-        await api('send', { id, text, images: images.length ? images : undefined, file });
       }
       clear();
       removeFile();
@@ -139,7 +171,9 @@ export function Composer({
       bottom?.();
       onChange?.();
     } catch (e) {
-      setError((e as Error).message);
+      const uncertain = !(e instanceof ApiError) || e.status>=500;
+      setRetry(uncertain && attempt.requestId?attempt:undefined);
+      setError(uncertain?'未收到发送确认，消息可能已送达。请先核对对话。':(e as Error).message);
     } finally {
       setSending(false);
     }
@@ -147,7 +181,8 @@ export function Composer({
   return (
     <>
       {' '}
-      {error && <div role="alert">{error}</div>}
+      {sending && <small role="status">{hasAttachment?'正在上传附件并发送…':'正在发送…'}</small>}
+      {error && <div role="alert">{error} {pendingRetry && <button disabled={cannotSend} onPointerDown={keepInputFocus} onClick={()=>void send(queue,pendingRetry)}>重试发送</button>}</div>}
       {state.queued && (
         <div className="line attachment">
           <small className="grow">待发送 · {state.queued}</small>
@@ -197,7 +232,14 @@ export function Composer({
           </div>
         )}
         {images.length > 0 && (
-          <ImageDrafts images={images} removeAt={removeAt} sending={sending} />
+          <>
+            <ImageDrafts images={images} removeAt={removeAt} sending={sending || reading} />
+            {attachments.canChoose && <label className="image-note image-original" onPointerDown={keepInputFocus}>
+              <input type="checkbox" checked={attachments.original} disabled={sending||reading}
+                onChange={e=>void attachments.choose(e.target.checked)} /> 原图
+              <small> · {Math.ceil(images.reduce((n,img)=>n+img.length,0)/1024)} KB 待发送</small>
+            </label>}
+          </>
         )}
         {reading && (
           <div className="image-note" role="status">

@@ -57,7 +57,7 @@
     padding-bottom: 8px;
   }
   .shell[data-composer-keyboard] {
-    --mobile-nav-height: 0px;
+    --mobile-nav-height: max(0px, calc(46px + env(safe-area-inset-bottom) - var(--keyboard-travel, 0px)));
   }
   .shell[data-composer-keyboard] .mobile-controls {
     display: none;

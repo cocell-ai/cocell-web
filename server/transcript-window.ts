@@ -4,7 +4,24 @@ const pageItems = 40;
 const pageBytes = 256 * 1024;
 const retainedChanges = 256;
 
-export function transcriptPage(items: readonly Message[], end = items.length) {
+export function transcriptPage(items: readonly Message[], end = items.length, project?: (item: Message) => Message) {
+  if (project) {
+    const page: Message[] = [];
+    let turns = 0, bytes = 2;
+    while (end > page.length && page.length < 320) {
+      const item = project(items[end - page.length - 1]);
+      const size = Buffer.byteLength(JSON.stringify(item)) + 1;
+      if (page.length && bytes + size > pageBytes) break;
+      page.push(item);
+      bytes += size;
+      if (item.kind === 'user') {
+        const prior=items[end-page.length-1];
+        if (prior?.kind==='user' && (prior.image || item.image)) continue;
+        if (++turns === 4) break;
+      }
+    }
+    return { start: end - page.length, items: page.reverse() };
+  }
   let start = end;
   let bytes = 2;
   while (start > 0 && end - start < pageItems) {

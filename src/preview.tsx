@@ -13,8 +13,8 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import {lazy, Suspense} from 'react';
+const ReactMarkdown=lazy(()=>import('./FileMarkdown'));
 import './preview.css';
 
 type Entry = { name: string; directory: boolean; size: number };
@@ -291,8 +291,7 @@ export function Browser({
         ) : text !== undefined ? (
           md && !raw && !result.truncated ? (
             <div className="markdown">
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
+              <Suspense fallback={<pre>{text}</pre>}><ReactMarkdown
                 components={{
                   img: ({ alt, src }) => {
                     if (
@@ -362,7 +361,7 @@ export function Browser({
                 }}
               >
                 {text}
-              </ReactMarkdown>
+              </ReactMarkdown></Suspense>
             </div>
           ) : html && !raw && !result.truncated ? (
             <iframe

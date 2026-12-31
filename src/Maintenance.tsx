@@ -222,6 +222,10 @@ export function ConfirmJob({
     });
     if (!active.length) return;
     const timer = setTimeout(async () => {
+      if (document.hidden) {
+        if(!dead)setResults(prev=>({...prev}));
+        return;
+      }
       const updates: Record<string, Job> = {};
       await pool(active, async (d) => {
         try {
@@ -436,6 +440,7 @@ function Records({ device }: { device: string }) {
     let timer: number;
     const load = async () => {
       try {
+        if (document.hidden) {timer=window.setTimeout(load,10000);return;}
         const rows = await manage<Job[]>(device, 'records');
         if (dead) return;
         set(rows);

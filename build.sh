@@ -12,7 +12,9 @@ pnpm build
 (cd ../co-cell && npm pack --ignore-scripts --pack-destination "$artifacts/cli")
 # Install the Core API library and the Web server's runtime dependencies.
 npm install --prefix "$artifacts/runtime" --prefer-offline --no-audit --no-fund \
-  --ignore-scripts --omit=optional "$artifacts"/cli/cocell-cli-*.tgz \
+  --ignore-scripts --include=optional --libc=musl "$artifacts"/cli/cocell-cli-*.tgz \
+  "sharp@$(node -p "require('./package.json').dependencies.sharp")" \
+  "image-size@$(node -p "require('./package.json').dependencies['image-size']")" \
   "postgres@$(node -p "require('./package.json').dependencies.postgres")" \
   "httpxy@$(node -p "require('./package.json').dependencies.httpxy")" \
   "ws@$(node -p "require('./package.json').dependencies.ws")"

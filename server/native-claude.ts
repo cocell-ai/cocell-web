@@ -1,3 +1,4 @@
+import { modelSettings, selectSetting, speedSetting } from '../shared.ts';
 import { randomUUID } from 'node:crypto';
 import type { NativeRpc } from './native-rpc.ts';
 import type { NativeAdapter, NativeHooks } from './native-types.ts';
@@ -12,7 +13,6 @@ type Session = {
   events: any[];
   permissions: Map<string, AbortController>;
   historyIds: Set<string>;
-  modelOptions: any[];
   replayUntil: number;
   interrupted: boolean;
   compaction?: string;
@@ -20,14 +20,8 @@ type Session = {
   pendingTasks: Map<string, any>;
 };
 
-export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter {
-  const sessions = new Map<string, Session>();
-
-  function emit(id: string, update: any) {
-    hooks.update(id, update);
-  }
-
-  function blocks(id: string, role: string, content: any, messageId?: string, streamed = false) {
+function renderBlocks(emit: NativeHooks['update']) {
+  return function blocks(id: string, role: string, content: any, messageId?: string, streamed = false) {
     const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
     if (!Array.isArray(parts)) return;
     for (const block of parts) {
@@ -67,7 +61,17 @@ export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter
         });
       }
     }
+  };
+}
+
+export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter {
+  const sessions = new Map<string, Session>();
+
+  function emit(id: string, update: any) {
+    hooks.update(id, update);
   }
+
+  const blocks = renderBlocks(emit);
 
   function handleMessage(id: string, message: any, replay = false, stillBusy = false) {
     const session = sessions.get(id);
@@ -331,7 +335,6 @@ export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter
       events: [],
       permissions: new Map(),
       historyIds: new Set(),
-      modelOptions: [],
       replayUntil: 0,
       interrupted: false,
       tasks: new Map(),
@@ -390,22 +393,41 @@ export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter
     const options = result.models.map((model: any) => ({
       value: model.value,
       name: model.displayName || model.value,
+      fast: 'fast' in result && !result.fastDisabled && !!model.supportsFastMode,
+      autoMode: !!model.supportsAutoMode,
+      ...('effort' in result && model.supportedEffortLevels?.length && {
+        efforts: ['auto', ...model.supportedEffortLevels], defaultEffort: 'auto',
+      }),
       ...(model.description && { description: model.description }),
     }));
-    session.modelOptions = [
-      {
-        id: 'model',
-        name: '模型',
-        category: 'model',
-        type: 'select',
-        currentValue: result.currentModel ?? options[0].value,
-        options,
-      },
-    ];
-    return session.modelOptions;
+    const current = result.currentModel ?? options[0].value;
+    const model = options.find((item: any) => item.value === current);
+    const settings = modelSettings(options, current, result.effort);
+    if (result.permissionModes) {
+      const labels = {
+        default: '默认', acceptEdits: '自动接受编辑', plan: '计划', dontAsk: '拒绝未授权操作',
+        auto: '自动审核', bypassPermissions: '完全访问（跳过审批）',
+      };
+      const available = Object.entries(labels).filter(([key]) =>
+        result.permissionModes.includes(key) && (key !== 'auto' || model?.autoMode));
+      settings.push(selectSetting('mode', '访问模式', result.permissionMode, Object.fromEntries(available)));
+    }
+    if (model?.fast) settings.push(speedSetting(result.fast));
+    return settings;
   }
 
   return {
+    async read({ sessionId, cwd, cursor }, output, signal) {
+      const result = await rpc.request<any>('session/history', { sessionId, cwd, full: true, cursor, limit: 80 }, signal);
+      if (!cursor && result.active) return { active: true };
+      const render = renderBlocks(output.update);
+      for (const item of result.messages) {
+        if (item.parent_tool_use_id != null) continue;
+        const role = item.type ?? item.message?.role;
+        if (role === 'user' || role === 'assistant') render(sessionId, role, item.message?.content, item.uuid);
+      }
+      return { active: false, next: result.nextCursor, anchor: result.messages.at(-1)?.uuid };
+    },
     async request(method, params, signal) {
       switch (method) {
         case 'initialize':
@@ -477,13 +499,20 @@ export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter
           await rpc.request('session/close', { sessionId: params.sessionId }, signal);
           sessions.delete(params.sessionId);
           return {};
-        case 'session/set_config_option':
-          await rpc.request('session/setModel', { sessionId: params.sessionId, model: params.value }, signal);
-          {
-            const session = sessions.get(params.sessionId);
-            if (session?.modelOptions[0]) session.modelOptions[0].currentValue = params.value;
-            return { configOptions: session?.modelOptions ?? [] };
-          }
+        case 'session/set_config_option': {
+          const { sessionId, configId, value } = params;
+          if (configId === 'mode') {
+            const result = await rpc.request<any>('session/setPermissionMode', { sessionId, mode: value }, signal);
+            if (result.mode !== value) throw new Error('Permission mode not applied');
+          } else if (configId === 'fast_mode') {
+            await rpc.request('session/setFastMode', { sessionId, fast: value === 'on' }, signal);
+          } else if (configId === 'reasoning_effort') {
+            await rpc.request('session/setEffort', { sessionId, effort: value === 'auto' ? null : value }, signal);
+          } else if (configId === 'model') {
+            await rpc.request('session/setModel', { sessionId, model: value }, signal);
+          } else throw new Error('Unsupported model option');
+          return { configOptions: await modelOptions(sessionId) };
+        }
         default:
           throw new Error('Unsupported Claude operation: ' + method);
       }

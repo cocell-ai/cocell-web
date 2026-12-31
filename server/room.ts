@@ -55,6 +55,14 @@ export function active(id: string) {
   return rooms.get(id);
 }
 
+export function deviceRooms(device: string) {
+  return [...rooms.values()].filter(r => r.entry.target.split('/')[0] === device).map(r => ({
+    id: r.entry.id, sid: r.entry.sid, agent: r.entry.agent, last: r.last,
+    busy: r.busy || !!r.queued || r.changing, pending: !!(r.pending.size || r.asyncWaiting),
+    releasable: r.closeSupported && r.canRelease && !r.asyncWaiting,
+  }));
+}
+
 const subscribers = new Map<string, Set<Listener>>();
 function inactive(e: Entry, error?: string): EventData {
   const init = shared.get(e.target + '/' + e.agent)?.capabilities?.promptCapabilities;

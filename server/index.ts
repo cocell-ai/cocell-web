@@ -12,6 +12,7 @@ import { chatDevice, targetDevice } from './chat-address.ts';
 import { assetEncoding, assetCacheControl, gzipCached } from './static-assets.ts';
 import { chatAction, chatEvents, chatHistory, recentPage, refreshChat } from './chat.ts';
 import { addressesSession, chatActions, input, json, promptBodyLimit, recentQuery } from './chat-http.ts';
+import { maintenance, openTerminal } from './maintenance.ts';
 import { Problem } from './problem.ts';
 import { deviceWorkspaceScope, type RecentPage } from '../shared.ts';
 
@@ -210,6 +211,12 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return encodedJSON(res, await chatHistory(id, url.searchParams, caller.signal), req.headers['accept-encoding']);
   }
   if (req.method !== 'POST') return json(res, {}, 404);
+  if (path === '/api/maintenance') {
+    if (!logins || localMode) throw new Problem('需要管理端登录', 403);
+    const { device, ...request } = await input(req, 2 * 1024 * 1024);
+    if (typeof device !== 'string') throw new Problem('无效的设备');
+    return json(res, await maintenance(device, request, caller.signal));
+  }
   const b = await input(req, path === '/api/send' || path === '/api/new' ? promptBodyLimit : undefined);
   const action = path.startsWith('/api/') ? path.slice(5) : '';
   if (action === 'new' && !allowedTarget(b.target)) throw new Problem('请先选择普通项目');
@@ -306,7 +313,14 @@ server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
     void preview(req, socket, head);
   }
-  else socket.destroy();
+  else if (socket instanceof Socket && !localMode && logins && req.headers.host &&
+    req.headers.origin === 'https://' + req.headers.host &&
+    /^\/api\/terminal\/[\w.-]+$/.test(req.url ?? '')) {
+    socket.on('error', () => socket.destroy());
+    const token = req.headers.cookie?.split(/; */).find(s => s.startsWith('cocell_session='))?.slice(15);
+    void openTerminal(req, socket, head, req.url!.slice('/api/terminal/'.length),
+      async () => !!token && await logins.has(digest(token))).catch(() => socket.destroy());
+  } else socket.destroy();
 });
 await startLocalPreview();
 void refreshChat();

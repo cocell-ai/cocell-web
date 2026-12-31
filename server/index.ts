@@ -5,18 +5,16 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { encodedJSON } from './response-encoding.ts';
-import { projects, devices, refresh, discoveryError, acpDiscoveryError } from './catalog.ts';
+import { projects, devices, refresh, discoveryError } from './catalog.ts';
 import { openDatabase, webLogins } from './storage.ts';
-import { chatOwner, core, localMode, webToken } from './mode.ts';
+import { core, localMode, webToken } from './mode.ts';
 import { chatDevice, targetDevice } from './chat-address.ts';
 import { assetEncoding, assetCacheControl, gzipCached } from './static-assets.ts';
 import { chatAction, chatEvents, chatHistory, recentPage, refreshChat } from './chat.ts';
-import { deviceOwnsChat, deviceRecent, proxyChat } from './chat-proxy.ts';
 import { addressesSession, chatActions, input, json, promptBodyLimit, recentQuery } from './chat-http.ts';
 import { Problem } from './problem.ts';
 import { deviceWorkspaceScope, type RecentPage } from '../shared.ts';
 
-if (chatOwner) throw Error('COCELL_CHAT_DEVICE is only for server/device-chat.ts');
 
 const hash = (s: string) => createHash('sha256').update(s).digest();
 const database = webToken || process.env.COCELL_WEB_DATABASE_URL ? openDatabase() : undefined;
@@ -32,12 +30,15 @@ async function events(res: ServerResponse, device: string, id: string, query: UR
   }, 15000);
   try {
     const abort = AbortSignal.any([signal, authorization.signal]);
-    if (deviceOwnsChat(device)) return await proxyChat(res, device, '/api/events?' + query, abort, undefined, acceptEncoding);
     await chatEvents(res, id, query, abort, acceptEncoding);
   } finally {
     clearInterval(checkLogin);
   }
 }
+
+const previewParent = localMode && process.env.COCELL_WEB_PREVIEW_PARENT
+  ? new URL(process.env.COCELL_WEB_PREVIEW_PARENT) : undefined;
+if (previewParent && previewParent.protocol !== 'https:') throw Error('Expected HTTPS preview parent');
 
 function localOrigin(req: IncomingMessage) {
   const address = server.address();
@@ -45,7 +46,13 @@ function localOrigin(req: IncomingMessage) {
   const host = req.headers.host?.toLowerCase();
   for (const hostname of ['localhost', '127.0.0.1']) {
     const origin = new URL(`http://${hostname}:${address.port}`);
-    if (host === origin.host) return origin.origin;
+    if (host !== origin.host) continue;
+    // The preview tunnel replaces Host with loopback but preserves browser Origin.
+    const source = req.headers.origin;
+    const preview = source?.match(/^https:\/\/pv-[a-f0-9]{24}\.(.+)$/);
+    if (previewParent && preview?.[1] === previewParent.host && req.headers['sec-fetch-site'] === 'same-origin')
+      return source;
+    return origin.origin;
   }
 }
 
@@ -56,6 +63,12 @@ function allowedTarget(target: unknown) {
 
 function allowedDevice(device: string | undefined): device is string {
   return !!device && (localMode ? device === 'local' : device !== 'local');
+}
+
+// A Connector can re-register between two periodic catalog refreshes.
+async function refreshIfOffline(device: string | undefined) {
+  if (discoveryError || (device && !devices.some((item) => item.id === device && item.online)))
+    await refreshChat();
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -114,7 +127,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, {}, 415);
   if (
     ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'] || '') ||
-    (req.headers.origin && URL.parse(req.headers.origin)?.host !== req.headers.host)
+    (!localMode && req.headers.origin && URL.parse(req.headers.origin)?.host !== req.headers.host)
   )
     return json(res, {}, 403);
   const session = req.headers.cookie
@@ -161,42 +174,39 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === 'GET' && path === '/api/devices') return json(res, await core('devices'));
   if (req.method === 'GET' && path === '/api/home') {
-    if (discoveryError) await refreshChat();
     if (logins && session) setCookie(session);
     const { selected, limit, sort } = recentQuery(url.searchParams);
     const device = selected ? chatDevice(selected) : localMode ? 'local' : url.searchParams.get('device') || '';
     if (selected && !allowedDevice(device)) throw new Problem('找不到此对话', 404);
-    const catalog = projects();
+    await refreshIfOffline(device);
+    const catalog = projects().filter(({ target }) => !target.endsWith('/' + deviceWorkspaceScope));
     const scope = allowedDevice(device) && /^[\w.-]{1,64}$/.test(device);
     const online = localMode || devices.some((item) => item.id === device && item.online) ||
       catalog.some((project) => targetDevice(project.target) === device && project.connected);
     let page: RecentPage & { recentError?: boolean } = { sessions: [], more: false };
     if (scope && online) {
       try {
-        page = deviceOwnsChat(device) ? await deviceRecent(device, new URLSearchParams({ selected, limit: String(limit), sort }), caller.signal)
-          : await recentPage(device, limit, sort, selected, caller.signal);
+        page = await recentPage(device, limit, sort, selected, caller.signal);
       } catch (error) {
         if (selected) throw error;
         page.recentError = true;
       }
     } else if (selected) throw new Problem('设备离线，请上线后再打开对话', 503);
-    return encodedJSON(res, { ...page, projects: catalog, devices, discoveryError: discoveryError || acpDiscoveryError,
+    return encodedJSON(res, { ...page, projects: catalog, devices, discoveryError,
       features: { devices: !localMode, login: !localMode } }, req.headers['accept-encoding']);
   }
   if (req.method === 'GET' && path === '/api/events') {
     const id = url.searchParams.get('id') || '';
     const device = chatDevice(id);
     if (!allowedDevice(device)) return json(res, {}, 404);
-    if (discoveryError && !deviceOwnsChat(device)) await refreshChat();
+    await refreshIfOffline(device);
     return events(res, device, id, url.searchParams, caller.signal, session ? digest(session) : undefined, req.headers['accept-encoding']);
   }
   if (req.method === 'GET' && path === '/api/history') {
     const id = url.searchParams.get('selected') || '';
     const device = chatDevice(id);
     if (!allowedDevice(device)) return json(res, { error: '找不到对话' }, 404);
-    if (deviceOwnsChat(device))
-      return proxyChat(res, device, '/api/history?' + url.searchParams, caller.signal, undefined, req.headers['accept-encoding']);
-    if (discoveryError) await refreshChat();
+    await refreshIfOffline(device);
     return encodedJSON(res, await chatHistory(id, url.searchParams, caller.signal), req.headers['accept-encoding']);
   }
   if (req.method !== 'POST') return json(res, {}, 404);
@@ -260,7 +270,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const device = addressed ? chatDevice(b.id) : targetDevice(b.target);
   if (!allowedDevice(device))
     throw new Problem(addressed ? '找不到对话，请从原生对话列表重新打开' : '无效的项目');
-  if (deviceOwnsChat(device)) return proxyChat(res, device, '/api/' + action, caller.signal, b);
   return json(res, await chatAction(action, b, caller.signal));
 }
 const server = createServer((req, res) => {

@@ -10,7 +10,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import type { SessionConfigOption } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption } from '@cocell/acp-chat';
 import { ChevronDown, Copy, X } from 'lucide-react';
 import 'highlight.js/styles/github.css';
 

@@ -9,6 +9,7 @@ import { Composer, FirstMessage } from './Composer';
 import { api, ApiError } from './api';
 import { X } from 'lucide-react';
 import { Preview, Browser, fileLocation, type PreviewLocation } from './preview';
+import { AsyncQuestion } from './AsyncQuestion';
 import { useState, useRef, useEffect, useLayoutEffect, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -416,6 +417,7 @@ function Chat({
           clearTimeout(initialTimer);
           failures = 0;
           if (data.title) setTitle(data.title);
+          if (appliedVersion !== undefined && data.version !== undefined && data.version < appliedVersion) return;
           setState(data.state);
           setStatus('');
           if (data.liveId) setNativeSession('');
@@ -438,7 +440,8 @@ function Chat({
               if (!lifetime.signal.aborted) setError((error as Error).message);
             });
           }
-          if (previousState && (previousState.busy !== data.state.busy || previousState.released !== data.state.released))
+          if (previousState && (previousState.busy !== data.state.busy || previousState.released !== data.state.released ||
+              previousState.asyncWaiting !== data.state.asyncWaiting || previousState.questions.length !== data.state.questions.length))
             onChange();
           previousState = data.state;
         };
@@ -620,7 +623,11 @@ function Chat({
           )}
           {older && olderError && <small role="alert">{olderError}</small>}
           <div className="acp-chat transcript">
-            <Transcript items={items} pending={state.questions} groupActivity />
+            <Transcript items={items} pending={state.questions} groupActivity
+              renderAsyncPrompt={(item) => (
+                <AsyncQuestion key={id + item.callId} id={id} item={item}
+                  disabled={!!status || !!state.released || !!state.queued} onChange={onChange} />
+              )} />
             {state.questions.map((q) => (
               <Ask
                 key={q.id}
@@ -649,6 +656,15 @@ function Chat({
           }
         }}
       >
+        {!!state.asyncWaiting && (
+          <button className="async-jump" onClick={() => {
+            const card = transcript.current?.querySelector('.async-question[data-waiting]');
+            if (card) {
+              sticky.current = false;
+              card.scrollIntoView({ block: 'center' });
+            } else loadOlder.current?.();
+          }}>{state.asyncWaiting} 项待回答{state.queued ? ' · 请先处理排队消息' : ''}</button>
+        )}
         {away && (
           <button className="down icon" aria-label="回到底部" onClick={bottom}>
             <ArrowDown />
@@ -1063,7 +1079,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
   const agents = project?.agents ?? [];
   const selected = lastAgent && agents.includes(lastAgent)
     ? lastAgent
-    : agents.find((name) => name === 'codex-acp' || name === 'shared-codex-acp') ?? agents[0];
+    : agents.find((name) => name === 'codex') ?? agents[0];
   const showNew = page.create;
   const match = (s: string) => s.toLowerCase().includes(query.toLowerCase());
   function select(t: string) {
@@ -1354,11 +1370,8 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                     {s.title || '新对话'} · {projectName(s.target)}
                     {label(s.agent) !== 'Codex' && ' · ' + label(s.agent)}
                   </span>
-                  {s.waiting ? (
-                    <em>待回复</em>
-                  ) : s.busy ? (
-                    <LoaderCircle className="spin" aria-label="生成中" />
-                  ) : null}
+                  {s.waiting && <em>待回复</em>}
+                  {s.busy && <LoaderCircle className="spin" aria-label="生成中" />}
                 </a>
               ))
             ) : (
@@ -1564,7 +1577,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
                     ? deviceOnline ? '暂无进行中的项目。' : device ? '设备离线，请检查连接。' : '请选择设备。'
                     : !project.online
                       ? '项目离线，重连后可查看原生对话。'
-                      : '请在 Connector 注册 codex-acp 或 claude-agent-acp 命令。'}
+                      : '请检查设备的 Agent 服务是否可用。'}
                 </p>
               )}
               {project && selected && available && (showNew || !narrow) && (

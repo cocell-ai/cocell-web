@@ -1,25 +1,47 @@
-import { connectAcp } from './acp-endpoints.ts';
+import { decodeReply, encodeReply } from './async-prompts.ts';
+import { nativeCommand } from './native-config.ts';
+import { NativeRpc } from './native-rpc.ts';
+import { claudeAdapter } from './native-claude.ts';
+import { codexAdapter } from './native-codex.ts';
+import { socketPath } from './mode.ts';
+import type { NativeHooks } from './native-types.ts';
 import { randomUUID } from 'node:crypto';
-import {
-  client,
-  type ClientConnection,
-  type InitializeResponse,
-  type ListSessionsResponse,
-  type NewSessionRequest,
-  type PromptResponse,
-  type SessionUpdate,
-  type SessionConfigOption,
-  type ElicitationSchema,
-  type ElicitationContentValue,
-} from '@agentclientprotocol/sdk';
+import type { SessionUpdate, SessionConfigOption, ElicitationSchema, ElicitationContentValue } from '@cocell/acp-chat';
 import { initialState, reduceEvent } from '@cocell/acp-chat/state';
 import type { ChatEvent } from '@cocell/acp-chat';
-import type { ConversationHistory, EventData, Question, Skill } from '../shared.ts';
-import { acpDiscoveryError, discoveryError, projectAt } from './catalog.ts';
+import type { AsyncPrompt, ConversationHistory, EventData, Question, Skill } from '../shared.ts';
+import { discoveryError, projectAt, refreshWorkspace } from './catalog.ts';
 import { change, markOpened, remember, visible, type NativeEntry as Entry } from './sessions.ts';
 import { preparePrompt, promptParts, type FirstPrompt, type PromptInput } from './prompt.ts';
 import { transcriptPage, TranscriptVersions } from './transcript-window.ts';
 import { Problem } from './problem.ts';
+
+type InitializeResponse = {
+  steering: boolean;
+  agentCapabilities?: {
+    loadSession?: boolean;
+    promptCapabilities?: { image?: boolean; embeddedContext?: boolean };
+    sessionCapabilities?: { list?: object; close?: object };
+  };
+};
+type ListSessionsResponse = {
+  sessions: Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string }>;
+  nextCursor?: string | null;
+};
+type PromptResponse = { stopReason: 'end_turn' | 'cancelled' | 'max_tokens' | 'max_turn_requests' | 'refusal' };
+type NativeConnection = {
+  signal: AbortSignal;
+  close(): void;
+  agent: {
+    request(method: 'initialize', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<InitializeResponse>;
+    request(method: 'session/list', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<ListSessionsResponse>;
+    request(method: 'session/new', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<{ sessionId: string; configOptions?: SessionConfigOption[] }>;
+    request(method: 'session/load', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<{ configOptions?: SessionConfigOption[]; readOnly?: boolean }>;
+    request(method: 'session/set_config_option', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<{ configOptions: SessionConfigOption[] }>;
+    request<T = any>(method: string, params?: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<T>;
+    notify(method: string, params?: unknown): Promise<void>;
+  };
+};
 
 type Answer = {
   option?: string;
@@ -96,7 +118,7 @@ class NativeSessionInUse extends Problem {
 export async function conversation(e: Entry, cursor?: string, windowed = false, version?: number): Promise<ConversationHistory> {
   projectFor(e.target, e.agent, e.cwd);
   let room = active(e.id);
-  if (!room && !e.released && !cursor) {
+  if (!room && !cursor) {
     try {
       room = await resumeRoom(e);
     } catch (error) {
@@ -126,7 +148,8 @@ export async function conversation(e: Entry, cursor?: string, windowed = false, 
 }
 
 export async function resumeRoom(entry: Entry, first?: FirstPrompt) {
-  const room = active(entry.id);
+  let room = active(entry.id);
+  if (room?.readOnly && first) { room.close(); room = undefined; }
   if (room?.isReleasing) throw new Problem('会话正在释放，请稍后重试', 409);
   const current = room ?? loading.get(entry.id);
   if (current) return current;
@@ -136,7 +159,6 @@ export async function resumeRoom(entry: Entry, first?: FirstPrompt) {
 }
 
 export async function send(e: Entry, input: PromptInput) {
-  if (e.released && !active(e.id)) throw new Problem('请先点击「在 Web 继续」', 409);
   const first = preparePrompt(input);
   const room = await resumeRoom(e, first);
   await room.submit(first);
@@ -216,7 +238,7 @@ async function withSessionList<T>(target: string, agent: string,
   try {
     const init = await worker.ready;
     if (!init.agentCapabilities?.sessionCapabilities?.list)
-      throw new Problem('该 Agent 不支持通过 ACP 列出原生对话', 501);
+      throw new Problem('该 Agent 不支持列出原生对话', 501);
     const list = async (cursor?: string) => {
       projectFor(target, agent, cwd);
       options.cancellationSignal.throwIfAborted();
@@ -229,7 +251,7 @@ async function withSessionList<T>(target: string, agent: string,
   } catch (err) {
     if (err instanceof Problem) throw err;
     if (options.cancellationSignal.aborted) throw new Problem('读取原生对话列表超时，请重试', 504);
-    throw new Problem('无法读取 ACP 原生对话列表，请检查 Agent 和设备状态', 503);
+    throw new Problem('无法读取原生对话列表，请检查 Agent 和设备状态', 503);
   } finally {
     worker.inFlight--;
   }
@@ -272,7 +294,7 @@ export function importConversation(target: string, agent: string, sid: string) {
 export function projectFor(target: string, agent: string, cwd?: string) {
   const project = projectAt(target);
   if (!project?.online) throw new Problem('项目离线，请刷新后再试', 503);
-  if (!project.agents.includes(agent)) throw new Problem('该设备未配置此 ACP 工具', 403);
+  if (!project.agents.includes(agent)) throw new Problem('该设备未配置此 Agent', 403);
   if (cwd !== undefined && cwd !== project.cwd) throw new Problem('工作目录已改变，无法打开原对话', 403);
   return project;
 }
@@ -290,22 +312,24 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     const cwd = project.cwd;
     if (e) {
       if (first) validatePrompt(r, first);
-      if (!init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持通过 ACP 加载对话历史', 501);
+      if (!init.agentCapabilities?.loadSession) throw new Problem('该 Agent 不支持加载对话历史', 501);
       await worker.waitForSession(e.sid);
       projectFor(target, agent, cwd);
       worker.bind(r, e);
-      const response = await api.request('session/load', { cwd, mcpServers: [], sessionId: e.sid }, deadline())
+      const response = await api.request('session/load', { cwd, sessionId: e.sid }, deadline())
         .catch((error) => {
           if (worker.sessions.get(e.sid) === r) worker.sessions.delete(e.sid);
           throw error;
         });
       r.options = response.configOptions ?? [];
+      r.readOnly = !!response.readOnly;
+      if (r.readOnly) r.closeSupported = false;
+      if (r.readOnly && first) throw new NativeSessionInUse();
     } else {
       if (!first) throw new Problem('请填写首条消息');
       validatePrompt(r, first);
       projectFor(target, agent, cwd);
-      const params: NewSessionRequest = { cwd, mcpServers: [] };
-      const response = await api.request('session/new', params, deadline());
+      const response = await api.request('session/new', { cwd }, deadline());
       if (worker.closed || r.closed) throw new Problem('Agent 已断开');
       r.options = response.configOptions ?? [];
       worker.modelOptions = { cwd, result: Promise.resolve(r.options.filter(isModelOption)) };
@@ -359,32 +383,13 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
     }
     r.close();
     if (err instanceof Problem) throw err;
-    throw new Problem('ACP 连接失败，请检查适配器、登录状态和项目权限', 503);
+    throw new Problem('Agent 连接失败，请检查服务、登录状态和项目权限', 503);
   } finally {
     worker.inFlight--;
   }
 }
 function deadline() {
   return { cancellationSignal: AbortSignal.timeout(30000), stopWaitingOnCancel: true };
-}
-
-function supportsSteering({ _meta, agentInfo }: InitializeResponse) {
-  const steering = _meta?.steering;
-  if (!steering || typeof steering !== 'object' || !('supported' in steering) || steering.supported !== true)
-    return false;
-  // The advertised capability alone does not guarantee support for promptRequired.
-  const version = /^(\d+)\.(\d+)\.\d+$/.exec(agentInfo?.version ?? '');
-  if (!version) return false;
-  const major = Number(version[1]);
-  const minor = Number(version[2]);
-  switch (agentInfo?.name) {
-    case '@agentclientprotocol/codex-acp':
-      return major > 2 || (major === 2 && minor >= 16);
-    case '@agentclientprotocol/claude-agent-acp':
-      return major > 0 || minor >= 109;
-    default:
-      return false;
-  }
 }
 
 const shared = new Map<string, Worker>();
@@ -405,8 +410,10 @@ function acquire(target: string, agent: string) {
   return worker;
 }
 
-export function reconcileWorkers() {
-  if (discoveryError || acpDiscoveryError) return;
+export async function reconcileWorkers() {
+  if (discoveryError) return;
+  const activeTargets = new Set(Array.from(rooms.values(), (room) => room.entry.target));
+  await Promise.all(Array.from(activeTargets, refreshWorkspace));
   for (const room of rooms.values()) {
     const { target, cwd, agent } = room.entry;
     const project = projectAt(target);
@@ -424,7 +431,7 @@ export function closeWorkers() {
 }
 
 class Worker {
-  conn: ClientConnection;
+  conn: NativeConnection;
   ready: Promise<InitializeResponse>;
   capabilities?: InitializeResponse['agentCapabilities'];
   modelOptions?: { cwd: string; result: Promise<SelectOption[]> };
@@ -445,75 +452,85 @@ class Worker {
     this.target = target;
     this.agent = agent;
     this.key = key;
-    const stream = connectAcp(target, agent);
-    this.conn = client()
-      .onNotification('session/update', ({ params }) => {
-        const room = this.sessions.get(params.sessionId);
-        if (room) room.update(params.update);
-        else if (params.update.sessionUpdate === 'available_commands_update') {
+    const hooks: NativeHooks = {
+      prompt: (id, prompt) => this.sessions.get(id)?.addPrompt(prompt),
+      receipt: (id, text) => this.sessions.get(id)?.receiveReply(text) ?? false,
+      update: (sessionId, update) => {
+        const room = this.sessions.get(sessionId);
+        if (room) room.update(update);
+        else if (update.sessionUpdate === 'available_commands_update') {
           if (this.earlyCommands.size >= 16)
             this.earlyCommands.delete(this.earlyCommands.keys().next().value!);
-          this.earlyCommands.set(params.sessionId, params.update);
+          this.earlyCommands.set(sessionId, update);
         }
-      })
-      .onRequest('session/request_permission', async ({ params, signal }) => {
+      },
+      busy: (sessionId, value, reason) => this.sessions.get(sessionId)?.nativeBusy(value, reason),
+      ask: async (method, params, signal) => {
         const room = this.sessions.get(params.sessionId);
-        if (!room) return { outcome: { outcome: 'cancelled' } };
-        const a = await room.ask({ type: 'permission', id: randomUUID(), request: params }, signal);
-        return {
-          outcome: a.option
-            ? { outcome: 'selected', optionId: a.option }
-            : { outcome: 'cancelled' },
-        };
-      })
-      .onRequest('elicitation/create', async ({ params, signal }) => {
-        const room =
-          'sessionId' in params && typeof params.sessionId === 'string'
-            ? this.sessions.get(params.sessionId)
-            : undefined;
+        if (method === 'session/request_permission') {
+          const a = await room?.ask({ type: 'permission', id: randomUUID(), request: params }, signal);
+          return {
+            outcome: a?.option
+              ? { outcome: 'selected', optionId: a.option }
+              : { outcome: 'cancelled' },
+          };
+        }
+        if (room && method === 'elicitation/url') {
+          const link = typeof params.url === 'string' && URL.parse(params.url);
+          if (!link || link.protocol !== 'https:' || link.username || link.password) {
+            room.update({ sessionUpdate: 'notice', severity: 'warning', title: '外部验证链接无效，仅支持 HTTPS' });
+            return { action: 'cancel' };
+          }
+          const answer = await room.ask({
+            type: 'question', id: randomUUID(), message: params.message || '外部验证',
+            schema: { type: 'object', properties: {} }, externalUrl: link.href,
+          }, signal);
+          return { action: answer.content?.confirmed === true ? 'accept' : answer.decline ? 'decline' : 'cancel' };
+        }
         if (!room || params.mode !== 'form' || !params.requestedSchema) return { action: 'cancel' };
-        const a = await room.ask(
-          {
-            id: randomUUID(),
-            type: 'question',
-            message: params.message,
-            schema: params.requestedSchema as ElicitationSchema,
-          },
-          signal,
-        );
+        const a = await room.ask({
+          id: randomUUID(),
+          type: 'question',
+          message: params.message,
+          schema: params.requestedSchema as ElicitationSchema,
+        }, signal);
         return a.content
           ? { action: 'accept', content: a.content }
           : { action: a.decline ? 'decline' : 'cancel' };
-      })
-      .connect(stream);
+      },
+    };
+    const command = nativeCommand(target, agent);
+    if (!command) throw new Problem('该设备未配置此 Agent', 403);
+    const rpc = new NativeRpc(target.split('/')[0], command, socketPath);
+    const adapter = command === 'codex-app-server' ? codexAdapter(rpc, hooks) : claudeAdapter(rpc, hooks);
+    this.conn = {
+      signal: rpc.signal,
+      close: () => rpc.close(),
+      agent: {
+        request: (method: string, params?: unknown, options?: { cancellationSignal?: AbortSignal }) =>
+          adapter.request(method, params, options?.cancellationSignal),
+        notify: (method: string, params?: unknown) => adapter.notify(method, params),
+      },
+    };
     this.conn.signal.addEventListener('abort', () => this.close('Agent 已断开，请重新打开对话'), {
       once: true,
     });
 
-    this.ready = this.conn.agent.request(
-      'initialize',
-      {
-        protocolVersion: 1,
-        clientCapabilities: { elicitation: { form: {} }, session: { notices: {} } },
-        clientInfo: { name: 'co-cell-web', version: '0.1.0' },
-      },
-      deadline(),
-    ).then((init) => {
-      if (init.protocolVersion !== 1) throw new Problem('此 Agent 未协商 ACP v1', 501);
+    this.ready = this.conn.agent.request('initialize', {}, deadline()).then((init) => {
       this.capabilities = init.agentCapabilities;
-      this.supportsSteering = supportsSteering(init);
+      this.supportsSteering = init.steering;
       return init;
     });
     this.ready.catch(() => this.close('Agent 初始化失败'));
   }
   draftModels(cwd: string, init: InitializeResponse) {
     if (this.modelOptions?.cwd === cwd) return this.modelOptions.result;
-    const pending = this.conn.agent.request('session/new', { cwd, mcpServers: [] }, deadline())
-      .then(({ sessionId, configOptions }) => {
+    const pending = this.conn.agent.request('session/new', { cwd }, deadline())
+      .then(async ({ sessionId, configOptions }) => {
         this.earlyCommands.delete(sessionId);
         if (init.agentCapabilities?.sessionCapabilities?.close) {
-          void this.conn.agent.request('session/close', { sessionId }, deadline())
-            .catch(() => console.warn('ACP model discovery session close failed', this.key));
+          await this.conn.agent.request('session/close', { sessionId }, deadline())
+            .catch(() => console.warn('Model discovery session close failed', this.key));
         }
         projectFor(this.target, this.agent, cwd);
         return (configOptions ?? []).filter(isModelOption);
@@ -544,13 +561,13 @@ class Worker {
     if (!room.entry || this.sessions.get(room.entry.sid) !== room) return;
     const sessionId = room.entry.sid;
     this.sessions.delete(sessionId);
-    if (!this.closed) {
+    if (!this.closed && !room.readOnly) {
       const closing = this.ready
         .then((init) => {
           if (init.agentCapabilities?.sessionCapabilities?.close)
             return this.conn.agent.request('session/close', { sessionId }, deadline());
         })
-        .catch(() => console.warn('ACP session close failed', this.key))
+        .catch(() => console.warn('Agent session close failed', this.key))
         .finally(() => this.closingSessions.delete(sessionId));
       this.closingSessions.set(sessionId, closing);
     }
@@ -601,7 +618,82 @@ export class Room {
   readonly liveId = randomUUID();
   readonly versions = new TranscriptVersions();
   pending = new Map<string, { q: Question; resolve: (a: Answer) => void }>();
+  private promptIndex(callId: string) {
+    return this.items.findIndex((item) => item.kind === 'asyncPrompt' && item.prompt.callId === callId);
+  }
+  private promptFor(callId: string) {
+    const item = this.items[this.promptIndex(callId)];
+    return item?.kind === 'asyncPrompt' ? item.prompt : undefined;
+  }
+  private setPrompt(prompt: AsyncPrompt) {
+    const index = this.promptIndex(prompt.callId);
+    const items = this.items.slice();
+    const at = index < 0 ? items.length : index;
+    if (index < 0) this.asyncWaiting++;
+    if (prompt.status === 'answered') this.asyncWaiting--;
+    items[at] = { kind: 'asyncPrompt', prompt };
+    this.transcript = { ...this.transcript, items };
+    this.emit(at);
+  }
+  addPrompt(prompt: AsyncPrompt) {
+    if (!this.promptFor(prompt.callId)) this.setPrompt(prompt);
+  }
+  asyncWaiting = 0;
+  receiveReply(text: string) {
+    const prompt = decodeReply(text, id => this.promptFor(id));
+    if (!prompt) return false;
+    if (this.promptFor(prompt.callId)?.status !== 'answered') this.setPrompt(prompt);
+    return true;
+  }
+  async answerAsync(callId: string, input: { answers?: unknown; decline?: boolean; checkOnly?: boolean }) {
+    const prompt = this.promptFor(callId);
+    if (prompt && input.checkOnly === true) {
+      if (prompt.status === 'unknown')
+        await this.conn.agent.request('_session/checkAnswer', { sessionId: this.entry.sid }, deadline());
+      return;
+    }
+    if (!prompt || prompt.status !== 'open') throw new Problem('该问题已提交或已失效', 409);
+    if (this.closed || this.changing || this.releasing || this.steering || this.queued)
+      throw new Problem('当前对话暂时无法接收回答，请稍后重试', 422);
+    const { target, agent, cwd, sid } = this.entry;
+    projectFor(target, agent, cwd);
+    const text = encodeReply(prompt, input);
+    this.steering = true;
+    this.setPrompt({ ...prompt, status: 'sending' });
+    try {
+      await this.conn.agent.request('_session/answer', {
+        sessionId: sid, prompt: [{ type: 'text', text }],
+      }, deadline());
+      this.receiveReply(text);
+      change(this.entry, this.entry.title, true);
+    } catch (error: any) {
+      if (this.promptFor(callId)?.status === 'answered') return;
+      if (typeof error?.code === 'number') {
+        this.setPrompt(prompt);
+        throw new Problem('Agent 未接收回答，请稍后重试', 422);
+      }
+      this.setPrompt({ ...prompt, status: 'unknown' });
+      throw new Problem('未确认提交结果，请核对原生历史', 502);
+    } finally {
+      this.steering = false;
+      this.emit();
+    }
+  }
   busy = false;
+  private prompting = false;
+
+  nativeBusy(value: boolean, reason?: 'cancelled' | 'error') {
+    // A locally submitted turn finishes through its prompt promise. A reattached turn has no such promise.
+    if (this.prompting || this.busy === value || this.closed) return;
+    this.busy = value;
+    if (value) this.apply({ type: 'start' });
+    else {
+      if (reason === 'cancelled') this.apply({ type: 'stop', reason });
+      if (reason === 'error') this.apply({ type: 'error', message: '生成失败，请检查模型和 Agent 连接' });
+      this.finishTurn(!reason);
+    }
+  }
+
   image = false;
   embeddedContext = false;
   closeSupported = false;
@@ -635,6 +727,7 @@ export class Room {
       this.changing = false;
     }
   }
+  readOnly = false;
   closed = false;
   last = Date.now();
   dirty = Infinity;
@@ -670,15 +763,24 @@ export class Room {
       return false;
     this.pending.delete(id);
     pending.resolve(a);
+    let display = a.content;
+    if (a.content && pending.q.type === 'question') {
+      display = { ...a.content };
+      for (const [key, schema] of Object.entries(pending.q.schema.properties ?? {})) {
+        if (!Object.hasOwn(display, key)) continue;
+        if (('x-sensitive' in schema && schema['x-sensitive'] === true) ||
+            ('format' in schema && schema.format === 'password')) display[key] = '••••';
+      }
+    }
     this.apply({
       type: 'resolved',
       id,
       response: a.option
         ? { type: 'permission', id, optionId: a.option }
         : a.content || a.decline
-          ? { type: 'answer', id, content: a.content ?? null }
+          ? { type: 'answer', id, content: display ?? null }
           : undefined,
-    }, pending.q);
+    }, pending.q.type === 'question' && pending.q.externalUrl ? { ...pending.q, externalUrl: undefined } : pending.q);
     return true;
   }
   update(u: SessionUpdate) {
@@ -722,8 +824,9 @@ export class Room {
     }
     this.apply({ type: 'update', update: u });
   }
-  queue(text?: string) {
-    if (this.releasing || (text && (!this.busy || this.steering || this.queued)))
+  queue(text?: string, expected?: string) {
+    if (this.releasing || (text ? !this.busy || this.steering || this.queued
+      : !this.queued || (expected !== undefined && expected !== this.queued)))
       throw new Problem('队列已变化，请确认后再发送');
     this.queued = text;
     this.emit();
@@ -743,7 +846,6 @@ export class Room {
       result = await this.conn.agent.request<typeof result>('_session/steering', {
         sessionId: sid,
         prompt: promptParts(first),
-        _meta: { steering: { idleBehavior: 'promptRequired' } },
       }, deadline());
     } catch {
       throw new Problem('未确认插队结果，请先核对对话再试', 502);
@@ -755,7 +857,7 @@ export class Room {
     if (result?.outcome === 'injected') {
       if (!this.closed) {
         change(this.entry, this.entry.title, true);
-        // These ACP v1 adapters rely on the client to show its own user message.
+        // The adapters rely on the client to show its own user message.
         this.update({
           sessionUpdate: 'user_message_chunk',
           content: { type: 'text', text: first.text },
@@ -779,6 +881,7 @@ export class Room {
     if (this.changing || this.releasing) throw new Problem('请等待当前操作完成');
     if (this.busy) throw new Problem('当前对话正在生成', 409);
     this.busy = true;
+    this.prompting = true;
     change(this.entry, this.entry.title, true);
     this.apply({ type: 'start' });
     for (const content of images) this.update({ sessionUpdate: 'user_message_chunk', content });
@@ -798,25 +901,28 @@ export class Room {
         if (!this.closed)
           this.apply({ type: 'error', message: '生成失败，请检查模型和 Agent 连接' });
       })
-      .finally(async () => {
-        this.busy = false;
-        const next = this.queued;
-        this.queued = undefined;
-        if (next && completed && !this.closed) {
-          try {
-            this.send(preparePrompt({ text: next }));
-          } catch {
-            this.close('项目或工具已变更，未发送排队消息');
-          }
-        } else if (next && !this.closed) {
-          this.update({
-            sessionUpdate: 'notice',
-            severity: 'warning',
-            title: '未发送排队消息：' + next,
-          });
-        }
-        this.emit();
+      .finally(() => this.finishTurn(completed));
+  }
+  private finishTurn(completed: boolean) {
+    this.prompting = false;
+    this.busy = false;
+    if (!completed) for (const id of this.pending.keys()) this.answer(id, {});
+    const next = this.queued;
+    this.queued = undefined;
+    if (next && completed && !this.closed) {
+      try {
+        this.send(preparePrompt({ text: next }));
+      } catch {
+        this.close('项目或工具已变更，未发送排队消息');
+      }
+    } else if (next && !this.closed) {
+      this.update({
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: '未发送排队消息：' + next,
       });
+    }
+    this.emit();
   }
   async releaseForNative() {
     projectFor(this.entry.target, this.entry.agent, this.entry.cwd);
@@ -858,6 +964,7 @@ export class Room {
         embeddedContext: this.embeddedContext,
         skillsVersion: this.skillsVersion,
         queued: this.queued,
+        asyncWaiting: this.asyncWaiting || undefined,
         context: this.context,
         questions: [...this.pending.values()].map((v) => v.q),
       },
@@ -882,7 +989,6 @@ export class Room {
     const wasActive = this.entry && active(this.entry.id) === this;
     if (wasActive) rooms.delete(this.entry.id);
     for (const id of this.pending.keys()) this.answer(id, {});
-    if (this.busy && !this.worker.closed) void this.cancel()?.catch(() => {});
     this.busy = false;
     if (wasActive) publish(this.entry.id, inactive(this.entry, reason));
     if (!this.releasing) this.worker.release(this);

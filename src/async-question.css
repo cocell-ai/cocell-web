@@ -1,0 +1,32 @@
+.acp-question .async-question-choice {
+  padding: 6px 8px;
+  border-radius: 5px;
+}
+.async-question-choice:has(input:checked) {
+  background: var(--tint);
+}
+.async-question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.async-question small {
+  display: block;
+  margin-top: 6px;
+}
+.async-jump {
+  color: var(--accent);
+  background: var(--tint);
+  padding: 4px 10px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .acp-question .async-question-choice {
+    min-height: 40px;
+    align-items: center;
+  }
+  .acp-question .async-question-choice input {
+    margin-top: 0;
+  }
+}

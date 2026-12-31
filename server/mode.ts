@@ -2,10 +2,7 @@ import { isAbsolute, join } from 'node:path';
 import { api, daemonApi } from '@cocell/cli/api';
 import { runDir } from './chat-paths.mjs';
 
-export const chatOwner = process.env.COCELL_CHAT_DEVICE;
-if (chatOwner !== undefined && !/^[\w-][\w.-]{0,63}$/.test(chatOwner))
-  throw Error('Invalid COCELL_CHAT_DEVICE');
-const mode = chatOwner === undefined ? process.env.COCELL_WEB_MODE ?? 'collaborative' : 'local';
+const mode = process.env.COCELL_WEB_MODE ?? 'collaborative';
 if (mode !== 'local' && mode !== 'collaborative') throw Error('Expected COCELL_WEB_MODE=local|collaborative');
 export const localMode = mode === 'local';
 export const webToken = localMode ? undefined : process.env.COCELL_WEB_TOKEN;

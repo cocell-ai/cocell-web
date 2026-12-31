@@ -9,21 +9,10 @@ export function targetDevice(target: unknown) {
       (project === deviceWorkspaceScope || name.test(project ?? ''))) return device;
 }
 
-export function agentRoute(agent: string) {
-  switch (agent) {
-    case 'codex-acp': return 'codex';
-    case 'shared-codex-acp': return 'shared-codex';
-    case 'claude-agent-acp': return 'claude-code';
-    case 'shared-claude-agent-acp': return 'shared-claude-code';
-    default: return agent;
-  }
-}
-
 export function chatAddress(device: string, agent: string, sid: string) {
-  const tool = agentRoute(agent);
-  if (!name.test(device) || !name.test(tool) || !sid || sid.length > 512)
+  if (!name.test(device) || !name.test(agent) || !sid || sid.length > 512)
     throw Error('Invalid native session identity');
-  return 's/' + device + '/' + tool + '/' + encodeURIComponent(sid);
+  return 's/' + device + '/' + agent + '/' + encodeURIComponent(sid);
 }
 
 export function chatDevice(id: unknown) {

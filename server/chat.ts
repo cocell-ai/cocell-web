@@ -18,7 +18,7 @@ export async function recentPage(device: string, limit: number, sort: RecentSort
     selected: row && visible(row),
     sessions: rows.map((item) => {
       const room = active(item.id);
-      return { ...visible(item), busy: !!room?.busy, waiting: !!room?.pending.size };
+      return { ...visible(item), busy: !!room?.busy, waiting: !!(room?.pending.size || room?.asyncWaiting) };
     }),
   };
 }
@@ -68,7 +68,7 @@ export async function chatEvents(res: ServerResponse, id: string, query: URLSear
 
 export async function refreshChat() {
   await refresh();
-  reconcileWorkers();
+  await reconcileWorkers();
 }
 
 export async function chatAction(action: string, b: PromptInput & Record<string, any>, signal: AbortSignal) {
@@ -112,12 +112,17 @@ export async function chatAction(action: string, b: PromptInput & Record<string,
       return room.options;
     case 'queue':
       if (b.text !== undefined && (typeof b.text !== 'string' || !b.text.trim())) throw new Problem('请填写消息');
-      room.queue(b.text?.trim());
+      room.queue(b.text?.trim(), b.expected);
       break;
     case 'cancel':
       await room.cancel();
       break;
     case 'answer':
+      if (typeof b.asyncId === 'string') {
+        if (!b.answer || typeof b.answer !== 'object') throw new Problem('请填写回答');
+        await room.answerAsync(b.asyncId, b.answer);
+        break;
+      }
       if (!b.answer || typeof b.answer !== 'object' || !room.answer(b.question, b.answer))
         throw new Problem('问题已失效');
       break;

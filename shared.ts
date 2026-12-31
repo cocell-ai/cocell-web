@@ -1,5 +1,6 @@
 import type { ChatItem as Message, Pending as Question } from '@cocell/acp-chat';
 export type { Message, Question };
+export type { AsyncPrompt } from '@cocell/acp-chat';
 export const deviceWorkspaceScope = '@device';
 export type DeviceStatus = { id: string; online: boolean };
 export type Project = {
@@ -57,6 +58,7 @@ export type State = {
   queued?: string;
   context?: number;
   questions: Question[];
+  asyncWaiting?: number;
   error?: string;
 };
 export type EventData = {

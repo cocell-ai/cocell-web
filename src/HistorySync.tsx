@@ -4,8 +4,7 @@ import { api } from './api';
 import { deviceOf, projectName } from './AgentPicker';
 
 export function agentLabel(name: string) {
-  const s = name.replace(/^shared-/, '');
-  return s === 'codex-acp' ? 'Codex' : s === 'claude-agent-acp' ? 'Claude Code' : s;
+  return name === 'codex' ? 'Codex' : name === 'claude-code' ? 'Claude Code' : name;
 }
 
 export function HistorySync({

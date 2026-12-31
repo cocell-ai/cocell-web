@@ -1,7 +1,7 @@
 import { openDeviceExec } from '@cocell/cli/api';
 import type { Entry, RecentSort } from '../shared.ts';
 import { chatAddress, chatDevice } from './chat-address.ts';
-import { projectAt } from './catalog.ts';
+import { projectAt, rememberWorkspace } from './catalog.ts';
 import { socketPath } from './mode.ts';
 import { Problem } from './problem.ts';
 
@@ -64,7 +64,10 @@ export async function entry(id: string, signal?: AbortSignal) {
   const device = chatDevice(id);
   if (!device) return;
   const { row } = await recents<{row?: NativeEntry}>(device, 'find', { id }, signal);
-  if (row) return remember(row);
+  if (row) {
+    rememberWorkspace(row.target, row.cwd);
+    return remember(row);
+  }
 }
 
 export function markOpened(row: NativeEntry) {

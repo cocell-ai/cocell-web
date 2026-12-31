@@ -3,6 +3,30 @@ import { X } from 'lucide-react';
 import { imageLimit, type TextAttachment } from '../shared';
 import { picture } from './controls';
 
+async function mobilePicture(input: File) {
+  if (input.size < 100 * 1024 || !/^image\/(jpeg|png|webp)$/.test(input.type)) return picture(input);
+  let bitmap: ImageBitmap | undefined;
+  let blob: Blob | null = null;
+  try {
+    bitmap = await createImageBitmap(input);
+    const ratio = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+    canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+    const context = canvas.getContext('2d')!;
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/webp', 0.83));
+    if (blob && blob.size > 600000)
+      blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/webp', 0.65));
+    canvas.width = canvas.height = 1;
+  } catch {
+    /* Keep unsupported formats untouched. */
+  } finally {
+    bitmap?.close();
+  }
+  return picture(blob && blob.size < input.size ? blob : input);
+}
+
 function pastedImages(data: DataTransfer) {
   const files = Array.from(data.files).filter((f) => f.type.startsWith('image/'));
   if (files.length) return files;
@@ -12,18 +36,35 @@ function pastedImages(data: DataTransfer) {
     .filter((f): f is File => !!f);
 }
 
-export function useAttachments(
-  enabled: boolean,
-  files: boolean,
-  drawer: boolean,
-  sending: boolean,
-) {
+export function useAttachments(enabled: boolean, files: boolean, drawer: boolean, sending: boolean) {
   const [file, setFile] = useState<TextAttachment>();
   const [images, setImages] = useState<string[]>([]);
   const [reading, setReading] = useState(false);
   const [notice, warn] = useState('');
   const area = useRef<HTMLTextAreaElement>(null);
   const pending = useRef(false);
+  const originals = useRef<File[]>([]);
+  const [original, setOriginal] = useState(false);
+  const canChoose = matchMedia('(max-width:760px), (pointer:coarse)').matches;
+  async function choose(full: boolean) {
+    if (pending.current || sending) return;
+    pending.current = true;
+    const previous = original;
+    setOriginal(full);
+    setReading(true);
+    warn('');
+    try {
+      const next: string[] = [];
+      for (const file of originals.current) next.push(await (full ? picture(file) : mobilePicture(file)));
+      apply(next);
+    } catch (e) {
+      setOriginal(previous);
+      warn((e as Error).message);
+    } finally {
+      pending.current = false;
+      setReading(false);
+    }
+  }
   const imagesRef = useRef<string[]>([]);
   function apply(next: string[]) {
     imagesRef.current = next;
@@ -31,10 +72,15 @@ export function useAttachments(
   }
 
   function clear() {
+    originals.current = [];
+    setOriginal(false);
     apply([]);
     warn('');
   }
   function removeAt(index: number) {
+    if (pending.current) return;
+    originals.current.splice(index, 1);
+    if (!originals.current.length) setOriginal(false);
     apply(imagesRef.current.filter((_, i) => i !== index));
   }
   function removeFile() {
@@ -71,7 +117,8 @@ export function useAttachments(
     warn('');
     try {
       for (const input of inputs) {
-        const url = await picture(input);
+        const url = await (canChoose && !original ? mobilePicture(input) : picture(input));
+        originals.current.push(input);
         apply([...imagesRef.current, url]);
       }
       if (matchMedia('(pointer:fine)').matches && document.activeElement === document.body)
@@ -98,13 +145,7 @@ export function useAttachments(
   }
   useEffect(() => {
     function paste(e: ClipboardEvent) {
-      if (
-        drawer ||
-        e.defaultPrevented ||
-        !e.clipboardData ||
-        document.querySelector('dialog[open]')
-      )
-        return;
+      if (drawer || e.defaultPrevented || !e.clipboardData || document.querySelector('dialog[open]')) return;
       if (
         e.target instanceof Element &&
         e.target !== area.current &&
@@ -119,7 +160,21 @@ export function useAttachments(
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
   }, [drawer, enabled, sending]);
-  return { images, file, reading, notice, area, clear, removeAt, removeFile, addFiles, drop };
+  return {
+    images,
+    file,
+    reading,
+    notice,
+    canChoose,
+    original,
+    choose,
+    area,
+    clear,
+    removeAt,
+    removeFile,
+    addFiles,
+    drop,
+  };
 }
 
 export function ImageDrafts({

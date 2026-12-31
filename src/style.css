@@ -1330,16 +1330,24 @@ input {
 .chat .transcript > .acp-turn-activity + .acp-mark {
   margin-top: 4px;
 }
-.shell[data-composer-keyboard] .chat > .scroll {
-  display: flex;
-  flex-direction: column;
-}
-.shell[data-composer-keyboard] .chat > .scroll > article {
-  flex: none;
-  margin-top: auto;
-}
-.shell[data-composer-keyboard] .chat > footer {
-  padding-block: 4px;
+@media (max-width: 760px) {
+  .chat > .scroll::after {
+    content: "";
+    display: block;
+    height: var(--stream-space, 0px);
+    overflow-anchor: none;
+  }
+  .chat .generation-status {
+    min-width: 0;
+    height: 24px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .chat .generation-status > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .chat .generation-status > svg { flex-shrink: 0; }
 }
 .shell[data-composer-keyboard] .compose textarea {
   max-height: min(88px, calc(var(--visible-height) * 0.2));

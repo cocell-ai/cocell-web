@@ -540,3 +540,20 @@
     min-height: 34px;
   }
 }
+
+@media(max-width:760px) {
+  .chat .reading-mode {flex:none; min-height:38px; padding:0 7px; font-size:12px; color:var(--muted,#59634a);background:transparent}
+  .chat .reading-mode[aria-pressed=true] {color:#465433; font-weight:600}
+  .chat .mobile-approval {max-height:min(38dvh, calc(var(--visible-height, 100dvh) * .38)); overflow:auto; overscroll-behavior:contain; margin-bottom:6px}
+  .chat .mobile-approval .acp-question {margin:0; padding:10px; overflow-wrap:anywhere}
+  .chat .mobile-approval pre {overflow:auto;max-height:16dvh;color:#343a2e;white-space:pre-wrap;overflow-wrap:anywhere}
+  .chat .mobile-approval button {min-height:38px}
+  .chat .transcript .acp-turn-activity > summary {min-height:36px; margin-block:2px; font-size:12px}
+  .chat .transcript .acp-turn-steps {padding-left:6px}
+  .chat .down {min-width:36px; min-height:36px; z-index:2}
+  .chat .compose textarea {overflow-y:auto;scroll-padding-block:10px}
+}
+.chat .down .unread {position:absolute;top:-6px;right:-6px;background:#445532;color:white;min-width:18px;border-radius:12px;padding:2px 4px;font-size:11px}
+.compose .image-original {display:flex;gap:6px;align-items:center;min-height:36px;cursor:pointer}
+.compose .image-original input {width:18px;height:18px;accent-color:#475736}
+.compose .image-original small {font-size:12px}

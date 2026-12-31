@@ -9,7 +9,10 @@ export interface NativeHooks {
   busy(sessionId: string, value: boolean, reason?: 'cancelled' | 'error'): void;
 }
 
+export type HistoryHooks = Pick<NativeHooks, 'prompt' | 'receipt' | 'update'>;
 export interface NativeAdapter {
+  read(params: { sessionId: string; cwd: string; cursor?: string }, output: HistoryHooks,
+    signal: AbortSignal): Promise<{ active: boolean; next?: string; anchor?: string }>;
   request(method: string, params: any, signal?: AbortSignal): Promise<any>;
   notify(method: string, params: any): Promise<void>;
 }

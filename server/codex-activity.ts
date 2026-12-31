@@ -1,7 +1,7 @@
 import type { NativeHooks } from './native-types.ts';
 
 // Converts Codex activity to the existing chat event vocabulary.
-export function codexActivity(hooks: NativeHooks) {
+export function codexActivity(hooks: Pick<NativeHooks, 'update'>) {
   const outputs = new Map<string, string>();
   const thoughts = new Set<string>();
   const plans = new Map<string, string>();
@@ -43,10 +43,18 @@ export function codexActivity(hooks: NativeHooks) {
     const kinds = ['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall',
       'webSearch', 'imageGeneration', 'imageView', 'sleep'];
     if (!kinds.includes(value.type)) return false;
-    if (value.type === 'imageGeneration' && completed && typeof value.result === 'string') {
-      const image = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(value.result);
-      if (image) update(threadId, { sessionUpdate: 'agent_message_chunk', messageId: value.id,
-        content: { type: 'image', mimeType: image[1], data: image[2] } });
+    if (value.type === 'imageGeneration') {
+      const { result, ...metadata } = value;
+      // Keep the payload out of both tool input and output, including failed generations.
+      value = metadata;
+      if (completed && typeof result === 'string' && value.status === 'completed') {
+        const data = result.replace(/^data:image\/(?:png|jpeg|webp|gif);base64,/i, '');
+        const mimeType = data.startsWith('iVBORw0KGgo') ? 'image/png' :
+          data.startsWith('/9j/') ? 'image/jpeg' : data.startsWith('R0lGOD') ? 'image/gif' :
+          data.startsWith('UklGR') && Buffer.from(data.slice(0, 16), 'base64').toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : undefined;
+        if (mimeType) update(threadId, { sessionUpdate: 'agent_message_chunk', messageId: value.id,
+          content: { type: 'image', mimeType, data } });
+      }
     }
     const failed = ['failed', 'declined', 'interrupted', 'error'].includes(value.status) ||
       value.success === false || !!value.failure ||

@@ -7,5 +7,5 @@ COPY --chown=1000:1000 scripts/import-sqlite.ts ./scripts/import-sqlite.ts
 COPY --chown=1000:1000 dist ./dist
 COPY --chown=1000:1000 package.json shared.ts ./
 USER 1000:1000
-RUN node -e "Promise.all([import('@cocell/cli/api'),import('@cocell/acp-chat/state'),import('httpxy'),import('ws')])"
+RUN node -e "Promise.all([import('sharp'),import('image-size'),import('@cocell/cli/api'),import('@cocell/acp-chat/state'),import('httpxy'),import('ws')])"
 CMD ["node","server/index.ts"]

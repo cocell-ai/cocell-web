@@ -1,6 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import { PassThrough } from 'node:stream';
-import type { RecentPage, RecentSort } from '../shared.ts';
+import { summary } from './compact.ts';
+import type { EventData, RecentPage, RecentSort } from '../shared.ts';
 import { acceptsNewConversation, conversationTarget, refresh } from './catalog.ts';
 import { Problem } from './problem.ts';
 import type { PromptInput } from './prompt.ts';
@@ -36,7 +37,7 @@ export async function chatHistory(id: string, query: URLSearchParams, signal: Ab
   if (version !== null && (!/^\d+$/.test(version) || !Number.isSafeInteger(Number(version))))
     throw new Problem('无效的对话版本');
   const row = await requireEntry(id, signal);
-  return conversation(row, cursor, query.get('window') === '1', version === null ? undefined : Number(version));
+  return conversation(row, cursor, query.get('window') === '1', version === null ? undefined : Number(version), signal, query.get('compact') === '1');
 }
 
 export async function chatEvents(res: ServerResponse, id: string, query: URLSearchParams,
@@ -52,14 +53,35 @@ export async function chatEvents(res: ServerResponse, id: string, query: URLSear
   signal.throwIfAborted();
   const stream = new PassThrough();
   stream.write('event: ping\ndata: 1\n\n');
-  const unsubscribe = subscribe(row, (data) => {
+  const compact = query.get('compact') === '1';
+  const project = summary(row.id);
+  let pending: EventData | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  function flush() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!pending || stream.destroyed) return;
+    const data = compact ? {...pending, items:pending.items.map(project)} : pending;
+    pending = undefined;
     if (stream.readableLength + stream.writableLength > 2 * 1024 * 1024) stream.destroy();
     else stream.write('data: ' + JSON.stringify(data) + '\n\n');
+  }
+  let initial = true;
+  const unsubscribe = subscribe(row, (data) => {
+    // Each patch replaces a suffix. Preserve the unchanged prefix of any buffered patch.
+    if (pending && !data.reset && !data.resync && data.liveId === pending.liveId && data.from > pending.from) {
+      pending = {...data, from:pending.from, items:[...pending.items.slice(0,data.from-pending.from),...data.items]};
+    } else pending = data;
+    if (!compact || initial || data.reset || data.resync || !data.state.busy || data.state.questions.length ||
+        data.state.asyncWaiting || data.state.error) flush();
+    else timer ??= setTimeout(flush, 85);
+    initial = false;
   }, position);
   const heartbeat = setInterval(() => stream.write('event: ping\ndata: 1\n\n'), 15000);
   try {
     await streamEvents(stream, res, signal, acceptEncoding);
   } finally {
+    clearTimeout(timer);
     clearInterval(heartbeat);
     unsubscribe();
     stream.destroy();
@@ -99,9 +121,10 @@ export async function chatAction(action: string, b: PromptInput & Record<string,
     return {};
   }
   if (action === 'send') return visible(await send(row, b));
-  const room = active(row.id);
+  const interactive = action === 'options' || (action === 'answer' && typeof b.asyncId === 'string');
+  const room = active(row.id) ?? (interactive ? await resumeRoom(row) : undefined);
   if (!room) {
-    if (action === 'skills' || (action === 'options' && !b.configId)) return [];
+    if (action === 'skills') return draftSkills(row.target, row.agent);
     throw new Problem('当前会话没有进行中的 Web 交互', 409);
   }
   switch (action) {

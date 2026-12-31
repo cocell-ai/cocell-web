@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { thumbnail } from './compact.ts';
 import { pipeline } from 'node:stream/promises';
 import { ApiError, openProjectDirectory, openProjectFile, proxyProjectService } from '@cocell/cli/api';
 import { filePreviewType, localService } from '../shared.ts';
@@ -41,6 +42,19 @@ export async function file(url: URL, req: IncomingMessage, res: ServerResponse) 
       .filter((name) => response.headers[name] !== undefined).map((name) => [name, response.headers[name]]),
   );
   const type = url.searchParams.get('inline') === '1' && filePreviewType(path);
+  const size = url.searchParams.get('size');
+  if (size && type && type.startsWith('image/') && response.statusCode === 200) {
+    const chunks: Buffer[] = [];
+    let length = 0;
+    for await (const chunk of response) {
+      if ((length += chunk.length) > 24 << 20) throw new Problem('请查看原图',413);
+      chunks.push(chunk);
+    }
+    const bytes = await thumbnail(Buffer.concat(chunks), size);
+    res.writeHead(200, {'Content-Type':'image/webp','Content-Length':bytes.length,'Cache-Control':'private, max-age=60'});
+    res.end(bytes);
+    return;
+  }
   if (type && (response.statusCode === 200 || response.statusCode === 206)) {
     headers['content-type'] = type;
     headers['content-disposition'] = 'inline';

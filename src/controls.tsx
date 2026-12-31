@@ -99,6 +99,13 @@ type SelectOption = Extract<SessionConfigOption, { type: 'select' }>;
 type ChoiceLabel = (name: string, value: string) => string;
 
 const thoughtLabels = new Map([
+  ['auto', '自动'],
+  ['low', '低'],
+  ['medium', '中'],
+  ['high', '高'],
+  ['minimal', '最低'],
+  ['none', '无'],
+  ['persistent', '持续'],
   ['xhigh', '极高'],
   ['max', '最大'],
   ['ultra', '超强'],
@@ -261,7 +268,8 @@ export function Settings({
   const effort =
     options.find((o) => o.category === 'thought_level') ??
     options.find((o) => o.id === 'reasoning_effort');
-  const other = options.filter((o) => o !== model && o !== effort);
+  const mode = options.find((o) => o.id === 'mode');
+  const other = options.filter((o) => o !== model && o !== effort && o !== mode);
   const modelName = selectedName(model, modelLabel);
   const effortName = selectedName(effort, thoughtLabel);
 
@@ -377,6 +385,7 @@ export function Settings({
                   onSelect={(value) => void update(effort, value)}
                 />
               )}
+              {mode && <SelectField option={mode} onSelect={(value) => void update(mode, value)} />}
               {!!other.length && (
                 <details className="settings-more">
                   <summary>

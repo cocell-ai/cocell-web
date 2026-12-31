@@ -1,4 +1,4 @@
-import type { ChatItem as Message, Pending as Question } from '@cocell/acp-chat';
+import type { ChatItem as Message, Pending as Question, SessionConfigOption } from '@cocell/acp-chat';
 export type { Message, Question };
 export type { AsyncPrompt } from '@cocell/acp-chat';
 export const deviceWorkspaceScope = '@device';
@@ -98,4 +98,40 @@ export function localService(href: string) {
   } catch {
     return;
   }
+}
+
+// Keep the available levels on each model so a draft can switch models without opening a session.
+export type ModelChoice = {
+  value: string;
+  name: string;
+  description?: string | null;
+  efforts?: string[];
+  defaultEffort?: string;
+  fast?: boolean;
+  autoMode?: boolean;
+};
+
+export function modelSettings(choices: ModelChoice[], current: string, effort?: string): SessionConfigOption[] {
+  const model = choices.find((choice) => choice.value === current);
+  const settings: SessionConfigOption[] = [{
+    id: 'model', name: '模型', category: 'model', type: 'select', currentValue: current, options: choices,
+  }];
+  const levels = model?.efforts;
+  if (levels?.length) {
+    const selected = [effort, model?.defaultEffort].find((value) => value && levels.includes(value));
+    settings.push({
+      id: 'reasoning_effort', name: '推理强度', category: 'thought_level', type: 'select',
+      currentValue: selected ?? levels[0], options: levels.map((value) => ({ name: value, value })),
+    });
+  }
+  return settings;
+}
+
+export function selectSetting(id: string, name: string, currentValue: string, labels: Record<string, string>): SessionConfigOption {
+  return { id, name, type: 'select', currentValue,
+    options: Object.entries(labels).map(([value, name]) => ({ value, name })) };
+}
+
+export function speedSetting(fast: boolean) {
+  return selectSetting('fast_mode', '快速模式', fast ? 'on' : 'off', { off: '关闭', on: '开启' });
 }

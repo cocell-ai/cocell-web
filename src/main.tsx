@@ -1,10 +1,13 @@
 import { openService } from './service';
 import { HistorySync, agentLabel as label } from './HistorySync';
-import { DevicePairing, Devices, NewProject } from './Devices';
+import { lazy, Suspense, useCallback } from 'react';
+const DevicePairing = lazy(() => import('./Devices').then(m=>({default:m.DevicePairing})));
+const Devices = lazy(() => import('./Devices').then(m=>({default:m.Devices})));
+const NewProject = lazy(() => import('./Devices').then(m=>({default:m.NewProject})));
 import { AgentPicker, deviceHref, deviceName, deviceOf, projectName, route } from './AgentPicker';
 import { AppSettings, MobileNavigation, type NavigationPanel } from './Navigation';
 import { useMobileViewport } from './useMobileViewport';
-import { deviceWorkspaceScope, localService } from '../shared.ts';
+import { deviceWorkspaceScope, filePreviewType, localService } from '../shared.ts';
 import { Composer, FirstMessage } from './Composer';
 import { api, ApiError } from './api';
 import { X } from 'lucide-react';
@@ -48,7 +51,7 @@ type Home = RecentPage & {
   discoveryError: boolean;
   features: { devices: boolean; login: boolean };
 };
-const followDistance = 90;
+const followDistance = 2;
 const sessionHash = (entry: Entry) => entry.id;
 const matchesSession = (entry: Entry | undefined, hash: string) =>
   entry?.id === hash;
@@ -118,6 +121,46 @@ function Login({ done }: { done: () => void }) {
     </main>
   );
 }
+function projectImage(entry: Entry, src: string) {
+  if (!entry.capabilities?.files || !src || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(src)) return;
+  try {
+    const name = decodeURIComponent(src.split(/[?#]/, 1)[0]);
+    const root = entry.cwd.replace(/\/+$/, '') + '/';
+    const path = name.startsWith(root) ? name.slice(root.length) : name;
+    if (path.startsWith('/') || path.includes('\\') || path.includes('\0') || path.split('/').includes('..')) return;
+    if (!filePreviewType(path)?.startsWith('image/')) return;
+    return '/api/file?' + new URLSearchParams({ target: entry.target, path, inline: '1' });
+  } catch {
+    return;
+  }
+}
+
+// Short-lived render snapshots only. Never persist conversation contents to disk.
+function GenerationStatus({items,compact}:{items:Message[];compact:boolean}) {
+  let calls=0, running='';
+  if (compact) {
+    for(let i=items.length-1;i>=0;i--){
+      const item=items[i];
+      if(item.kind==='user')break;
+      if(item.kind==='tool'){
+        calls++;
+        if(!running && (item.tool.status==='in_progress'||item.tool.status==='pending'))
+          running=item.tool.title?.split('\n')[0]?.slice(0,32) || '执行中';
+      }
+    }
+  }
+  return <small className="line generation-status">
+    <LoaderCircle className="spin" />
+    <span>{running || '正在生成'}{calls>0 && ' · '+calls+' 次工具调用'}</span>
+  </small>;
+}
+let loginGeneration=0;
+type OlderPages={cursor:string;liveId?:string;version?:number;items:Message[];next?:string;start?:number};
+const readings = new Map<string,{items:Message[];top:number;sticky:boolean;at:number;older?:OlderPages}>();
+function reading(id:string) {
+  const item=readings.get(id);
+  return item && Date.now()-item.at < 300000 ? item : undefined;
+}
 function Chat({
   capabilities,
   entry: initialEntry,
@@ -138,7 +181,20 @@ function Chat({
   const [resolvedEntry, setResolvedEntry] = useState<Entry>();
   const entry = resolvedEntry ?? initialEntry;
   const [title, setTitle] = useState(entry.title);
-  const [items, setItems] = useState<Message[]>([]);
+  const [recent] = useState(()=>reading(initialEntry.id));
+  const [items, setItems] = useState<Message[]>(recent?.items ?? []);
+  const [mobile,setMobile] = useState(()=>matchMedia('(max-width:760px)').matches);
+  const [compact,setCompact] = useState(()=>{try{return localStorage.getItem('cocell.compact')!=='off'}catch{return true}});
+  const [unread,unreadCount]=useState(0);
+  const currentItems=useRef(items);
+  const earlier=useRef<OlderPages>(recent?.older);
+  const resolveImage=useCallback((src:string)=>projectImage(entry,src),[entry]);
+  useEffect(()=>{
+    const media=matchMedia('(max-width:760px)');
+    const change=()=>setMobile(media.matches);
+    media.addEventListener('change',change);
+    return ()=>media.removeEventListener('change',change);
+  },[]);
   const [state, setState] = useState<State>({ busy: false, questions: [] });
   const [older, setOlder] = useState(false);
   const [paging, setPaging] = useState(false);
@@ -156,8 +212,24 @@ function Chat({
   const scroll = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLElement>(null);
   const scrollSize = useRef({ viewport: 0, content: 0 });
-  const sticky = useRef(true);
+  const sticky = useRef(recent?.sticky ?? true);
   const { id } = entry;
+  useLayoutEffect(()=>{
+    const element=scroll.current;
+    if (!element) return;
+    const generation=loginGeneration;
+    if(recent && !recent.sticky) {
+      element.scrollTop=recent.top;
+      setAway(true);
+    }
+    return ()=>{
+      const list=currentItems.current;
+      if (generation!==loginGeneration || !list.length || list.length>640 || JSON.stringify(list).length>1_000_000) return;
+      readings.delete(id);
+      readings.set(id,{items:list,top:element.scrollTop,sticky:sticky.current,at:Date.now(),older:earlier.current});
+      if(readings.size>4)readings.delete(readings.keys().next().value!);
+    };
+  },[id,recent]);
   const preview = useRef<(location: PreviewLocation) => void>(null);
   function follow(e: React.MouseEvent<HTMLElement>) {
     const href = (e.target as Element).closest('a')?.getAttribute('href');
@@ -198,7 +270,7 @@ function Chat({
     let liveId: string | undefined;
     let receivedState = false;
     function path(cursor?: string) {
-      const query = new URLSearchParams({ selected: id, window: '1' });
+      const query = new URLSearchParams({ selected: id, window: '1', compact: '1' });
       if (cursor) {
         query.set('cursor', cursor);
         if (appliedVersion !== undefined) query.set('version', String(appliedVersion));
@@ -217,11 +289,23 @@ function Chat({
         const page = await api<ConversationHistory>(path(), undefined,
           AbortSignal.any([cancel, AbortSignal.timeout(60000)]));
         if (cancel.aborted) return;
+        // Reuse previous pages only when this fresh window confirms their boundary and version.
+        const saved=earlier.current;
+        if (saved && page.next===saved.cursor && page.version===saved.version && page.liveId===saved.liveId) {
+          page.items=[...saved.items,...page.items];
+          page.next=saved.next;
+          page.start=saved.start;
+        } else earlier.current=undefined;
         history = page;
         setResolvedEntry(page.entry);
         if (page.released) setState((current) => ({ ...current, released: true }));
         onEntry?.(page.entry);
-        if (page.version !== undefined) {
+        if (page.version === undefined) {
+          appliedVersion = undefined;
+          liveId = undefined;
+          messages = [];
+          start = 0;
+        } else {
           appliedVersion = page.version;
           start = page.start ?? 0;
           liveId = page.liveId;
@@ -268,6 +352,9 @@ function Chat({
         if (element && !sticky.current) {
           restoreScroll.current = { height: element.scrollHeight, top: element.scrollTop };
         }
+        const saved=earlier.current;
+        earlier.current={cursor:saved?.cursor??previous.next!,version:previous.version,liveId:previous.liveId,
+          items:[...page.items,...(saved?.items??[])],next:page.next,start:page.start};
         if (page.version !== undefined) {
           start = page.start!;
           messages = [...page.items, ...messages];
@@ -321,7 +408,7 @@ function Chat({
         return;
       }
       render([...messages.slice(0, -1), { ...last, text: last.text.slice(0, shown) }]);
-      typing = window.setTimeout(draw, 32);
+      typing = window.setTimeout(draw, matchMedia('(max-width:760px)').matches ? 66 : 32);
     }
     function updateMessages(data: EventData, initialSnapshot: boolean) {
       const animate = !initialSnapshot && !data.reset && data.state.busy;
@@ -384,8 +471,12 @@ function Chat({
         }
         if (request.signal.aborted) return;
         opening = undefined;
-        const query = new URLSearchParams({ id });
-        if (appliedVersion !== undefined) {
+        const query = new URLSearchParams({ id, compact: '1' });
+        if (history && appliedVersion === undefined) {
+          // Read-only history is already displayed. Ask for state only until a live room replaces it.
+          query.set('version', '0');
+          query.set('start', '0');
+        } else if (appliedVersion !== undefined) {
           query.set('version', String(appliedVersion));
           query.set('start', String(start));
           if (liveId) query.set('liveId', liveId);
@@ -408,6 +499,13 @@ function Chat({
           let data: EventData;
           try { data = JSON.parse(e.data); }
           catch { retry('无法解析对话更新，请重试'); return; }
+          // Switching between stored history and a live subscription is expected.
+          // Keep backoff for repeated failures before the first snapshot.
+          if (data.resync && !initialSnapshot) {
+            appliedVersion = undefined;
+            void connect();
+            return;
+          }
           if (data.resync || (appliedVersion !== undefined &&
               (data.liveId !== liveId || data.version === undefined || data.from > start + messages.length))) {
             appliedVersion = undefined;
@@ -509,15 +607,22 @@ function Chat({
       el.scrollTop = el.scrollHeight;
       sticky.current = true;
       setAway(false);
+      unreadCount(0);
     }
   };
   useLayoutEffect(() => {
+    const before=currentItems.current;
+    currentItems.current=items;
+    if (!sticky.current && !restoreScroll.current && before.length && items.length>before.length) {
+      const added=items.slice(before.length).filter(m=>m.kind==='agent'||m.kind==='asyncPrompt'||m.kind==='notice').length;
+      if (added) unreadCount(n=>n+added);
+    }
     const previous = restoreScroll.current;
     const element = scroll.current;
     if (previous && element) {
       restoreScroll.current = undefined;
       element.scrollTop = previous.top + element.scrollHeight - previous.height;
-    } else if (sticky.current) bottom();
+    }
   }, [items, state]);
   useEffect(() => {
     const root = scroll.current;
@@ -537,15 +642,36 @@ function Chat({
     const element = scroll.current;
     const content = transcript.current;
     if (!element || !content) return;
-    // The keyboard, composer, and inline images can resize the transcript between messages.
+    // One writer follows the tail on actual size changes, never on token/state updates.
+    let lastHeight = 0;
+    let lastWidth = 0;
+    let space = 0;
+    let wasBusy = false;
     const resized = () => {
-      const { clientHeight, scrollHeight } = element;
+      const { clientHeight, clientWidth } = element;
+      const height = content.offsetHeight;
+      const busy = content.hasAttribute('data-generating');
+      // A tool group can collapse while the answer is streaming. Let subsequent lines
+      // consume the vacated space instead of moving the entire conversation back down.
+      const reserve = mobile && clientWidth === lastWidth && height > clientHeight &&
+        (space > 0 || (sticky.current && (busy || wasBusy)))
+        ? Math.min(sticky.current ? 96 : space, Math.max(0, lastHeight + space - height)) : 0;
+      if (space !== reserve) {
+        space = reserve;
+        element.style.setProperty('--stream-space', space + 'px');
+      }
+      lastWidth = clientWidth;
+      lastHeight = height;
+      wasBusy = busy;
+      const { scrollHeight } = element;
       scrollSize.current = { viewport: clientHeight, content: scrollHeight };
       const distance = scrollHeight - clientHeight - element.scrollTop;
-      if (sticky.current || distance < followDistance) {
-        element.scrollTop = scrollHeight;
+      if (sticky.current) {
+        if (distance > 1) element.scrollTop = scrollHeight;
+      } else if (distance <= 1) {
         sticky.current = true;
         setAway(false);
+        unreadCount(0);
       } else {
         setAway(true);
       }
@@ -554,8 +680,11 @@ function Chat({
     observer.observe(element);
     observer.observe(content);
     resized();
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      observer.disconnect();
+      element.style.removeProperty('--stream-space');
+    };
+  }, [mobile]);
   return (
     <section className="chat" inert={drawer}>
       <header>
@@ -571,6 +700,9 @@ function Chat({
         </div>
         {entry.target && !entry.target.endsWith('/' + deviceWorkspaceScope) &&
           <Preview ref={preview} target={entry.target} capabilities={capabilities} />}
+        {mobile && <button className="reading-mode" aria-label={compact?'切换完整阅读':'切换精简阅读'} aria-pressed={compact}
+          onClick={()=>{setCompact(!compact);try{localStorage.setItem('cocell.compact',compact?'off':'on')}catch{}}}>
+          {compact?'精简':'完整'}</button>}
         {state.canRelease && !resuming && !status && (
           <button className="icon" aria-label="释放给原生客户端" title="释放给原生客户端"
             disabled={releasing} onClick={() => void release()}>
@@ -594,10 +726,12 @@ function Chat({
           if (sticky.current && (viewport !== el.clientHeight || content !== el.scrollHeight)) return;
           sticky.current = el.scrollHeight - el.clientHeight - el.scrollTop < followDistance;
           setAway(!sticky.current);
+          if(sticky.current)unreadCount(0);
         }}
       >
         <article
           ref={transcript}
+          data-generating={state.busy || undefined}
           onClick={(e) => {
             const summary = (e.target as Element).closest('.acp-turn-activity summary, .acp-answer > summary');
             if (summary?.parentElement instanceof HTMLDetailsElement && !summary.parentElement.open) {
@@ -623,12 +757,13 @@ function Chat({
           )}
           {older && olderError && <small role="alert">{olderError}</small>}
           <div className="acp-chat transcript">
-            <Transcript items={items} pending={state.questions} groupActivity
+            <Transcript items={items} pending={state.questions} groupActivity compact={mobile && compact}
+              resolveImage={resolveImage}
               renderAsyncPrompt={(item) => (
                 <AsyncQuestion key={id + item.callId} id={id} item={item}
                   disabled={!!status || !!state.released || !!state.queued} onChange={onChange} />
               )} />
-            {state.questions.map((q) => (
+            {!mobile && state.questions.map((q) => (
               <Ask
                 key={q.id}
                 disabled={!!status}
@@ -641,21 +776,16 @@ function Chat({
             ))}
           </div>
           {state.busy && !state.questions.length && (
-            <small className="line">
-              <LoaderCircle className="spin" /> 正在生成
-            </small>
+            <GenerationStatus items={items} compact={mobile && compact}/>
           )}
         </article>
       </div>
-      <footer
-        onFocus={(e) => {
-          const element = scroll.current;
-          if (element && e.target.matches('.compose textarea') &&
-            element.scrollHeight - element.clientHeight - element.scrollTop < followDistance) {
-            bottom();
-          }
-        }}
-      >
+      <footer>
+        {mobile && state.questions.length>0 && <div className="mobile-approval acp-chat">
+          {state.questions.map(q=><Ask key={id+q.id} q={q} disabled={!!status} reply={async answer=>{
+            await api('answer',{id,question:q.id,answer});onChange();
+          }}/>)}
+        </div>}
         {!!state.asyncWaiting && (
           <button className="async-jump" onClick={() => {
             const card = transcript.current?.querySelector('.async-question[data-waiting]');
@@ -667,7 +797,7 @@ function Chat({
         )}
         {away && (
           <button className="down icon" aria-label="回到底部" onClick={bottom}>
-            <ArrowDown />
+            <ArrowDown />{unread>0 && <span className="unread">{unread>99?"99+":unread}</span>}
           </button>
         )}
         {status && <small>{status}</small>}
@@ -795,6 +925,11 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
   const directSession = sessionDevice ? page.session : '';
   const home = homeResponse ?? (homeResponse === undefined && directSession ? emptyHome : homeResponse);
   const homeReady = !!homeResponse;
+  const drawerOpen=useRef(drawer);
+  useEffect(()=>{
+    drawerOpen.current=drawer;
+    if (drawer && !document.hidden) void load();
+  },[drawer]);
   const shell = useMobileViewport(!!home);
   const entry =
     home?.sessions.find((s) => matchesSession(s, page.session)) ||
@@ -946,6 +1081,8 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
       showDrawer(false);
       setNavigation(undefined);
       signedOut.current = true;
+      loginGeneration++;
+      readings.clear();
       cancelHome();
       clearTimeout(timer.current);
       setHome(null);
@@ -983,7 +1120,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
     window.addEventListener('hashchange', nav);
     if (homeResponse !== null) void load();
     const id = setInterval(() => {
-      if (!document.hidden && home !== null) void load();
+      if (!document.hidden && home !== null && (!matchMedia('(max-width:760px)').matches || !route(location.hash.slice(1)).session || drawerOpen.current)) void load();
     }, 12000);
     return () => {
       clearInterval(id);
@@ -1052,7 +1189,7 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
             <button onClick={load}>重试</button>
             <a href="/">返回对话</a>
           </div>
-        ) : homeError ? <button onClick={load}>加载失败，重试</button> : <LoaderCircle className="spin" />}
+        ) : homeError ? <button onClick={load}>{navigator.onLine?'加载失败，重试':'当前离线，联网后重试'}</button> : <LoaderCircle className="spin" />}
       </main>
     );
   const params = new URLSearchParams(location.search);
@@ -1623,4 +1760,10 @@ function App({ restoredConversation }: { restoredConversation?: string }) {
     </main>
   );
 }
-createRoot(document.getElementById('root')!).render(<App restoredConversation={restoreLastConversation()} />);
+if (new URL(import.meta.url).pathname.startsWith('/assets/') && 'serviceWorker' in navigator && window.isSecureContext && window.top === window.self) {
+  window.addEventListener('load',()=>{
+    const build=new URL(import.meta.url).pathname.split('/').pop();
+    void navigator.serviceWorker.register('/sw.js?build='+build).catch(()=>{});
+  },{once:true});
+}
+createRoot(document.getElementById('root')!).render(<Suspense fallback={<main className="empty">加载中…</main>}><App restoredConversation={restoreLastConversation()} /></Suspense>);

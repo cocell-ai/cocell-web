@@ -207,7 +207,7 @@ export default function Tools({ device, access }: { device: string; access: Over
       {access.files && <Files device={device} />}
       {(!access.terminal || !access.files) && (
         <p>
-          设备端可通过安装参数 <code>--terminal</code> 和 <code>--files</code> 分别授权终端和文件管理。
+          在设备上执行 <code>cocell manager enable --terminal --files</code>，再运行 <code>cocell restart</code>。仅保留需要的参数，每次执行都会重设这两项授权。
         </p>
       )}
     </>

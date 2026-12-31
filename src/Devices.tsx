@@ -231,7 +231,7 @@ export function Devices({ projects, refresh }: { projects: Project[]; refresh: (
               <MoreHorizontal />
             </button>
             {open && d.online && !d.revokedAt && (
-              !targets.includes(d.id) ? <p className="manager-note">此设备尚未注册管理器。在设备上运行 <code>node manager.mjs install</code> 后执行 <code>cocell restart</code>。</p> :
+              !targets.includes(d.id) ? <p className="manager-note">请在设备上使用新版 CoCell CLI 运行 <code>cocell manager enable</code> 后执行 <code>cocell restart</code>。</p> :
               overview.error[d.id] ? <p role="alert" className="manager-note">{overview.error[d.id]}</p> :
               overview.info[d.id] ? <Maintenance device={d.id} info={overview.info[d.id]} targets={targets} open={setJob} refresh={overview.refresh}/> :
               <p role="status" className="manager-note">读取设备信息…</p>

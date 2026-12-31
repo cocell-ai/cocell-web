@@ -1,14 +1,12 @@
-import { api, listDeviceProjects, listProjects, type DeviceInfo, type ProjectInfo } from '@cocell/cli/api';
+import { api, inspectProject, listDeviceProjects, listProjects, type DeviceInfo, type ProjectInfo } from '@cocell/cli/api';
 import type { DeviceStatus, Project } from '../shared.ts';
-import { chatOwner, localMode, socketPath } from './mode.ts';
-import { acpWorkspaces, acpWorkspaceTargets, acpProjects, refreshAcpEndpoints } from './acp-endpoints.ts';
+import { nativeAgents } from './native-config.ts';
+import { localMode, socketPath } from './mode.ts';
 
 let catalog = new Map<string, ProjectInfo>();
-let projectAgents = new Map<string, string[]>();
-let workspaces = acpWorkspaces();
-let workspaceTargets = acpWorkspaceTargets();
+let workspaces = new Map<string, { cwd: string; capabilities?: ProjectInfo['capabilities'] }>();
+let workspaceTargets = new Map<string, string>();
 export let devices: DeviceStatus[] = [];
-export let acpDiscoveryError = false;
 export function hasCommand(target: string, command: string) {
   const item = catalog.get(target);
   return !!item?.online && !discoveryError && item.commands.includes(command);
@@ -22,21 +20,24 @@ export function refresh() {
 }
 async function discover() {
   try {
-    const [items, routesAvailable, discoveredDevices] = await Promise.all([
+    const [items, discoveredDevices] = await Promise.all([
       localMode ? listDeviceProjects('local', socketPath) : listProjects(),
-      refreshAcpEndpoints(socketPath, chatOwner),
       localMode ? [{ id: 'local', online: true }] :
         api<DeviceInfo[]>('devices', 'GET', undefined, AbortSignal.timeout(2500))
           .then((items) => items.filter((item) => !item.revokedAt)).catch(() => undefined),
     ]);
-    catalog = new Map(items.map((item) => [(chatOwner ?? item.device) + '/' + item.project, item]));
-    projectAgents = acpProjects();
-    workspaces = acpWorkspaces();
-    workspaceTargets = acpWorkspaceTargets();
+    catalog = new Map(items.map((item) => [item.device + '/' + item.project, item]));
+    workspaces = new Map();
+    workspaceTargets = new Map();
+    for (const [target, item] of catalog) {
+      if (!item.aliasFor || !nativeAgents(target)) continue;
+      const destination = item.device + '/' + item.aliasFor;
+      workspaceTargets.set(target, destination);
+      if (!catalog.has(destination)) workspaces.set(destination, { cwd: item.cwd, capabilities: item.capabilities });
+    }
     if (discoveredDevices) {
       devices = discoveredDevices.map(({ id, online }) => ({ id, online })).sort((a, b) => a.id.localeCompare(b.id));
     }
-    acpDiscoveryError = !routesAvailable;
     discoveryError = false;
   } catch {
     if (!discoveryError || !catalog.size) console.warn('CoCell project discovery unavailable');
@@ -49,15 +50,32 @@ function isReadable(item: ProjectInfo) {
   return item.online && (status === 'active' || status === 'completed');
 }
 
+// Core validates the original target and cwd on every recent-session lookup.
+// Past symlink destinations can be absent from the visible project catalog.
+export function rememberWorkspace(target: string, cwd: string) {
+  if (nativeAgents(target) && !catalog.has(target) && !workspaces.has(target))
+    workspaces.set(target, { cwd });
+}
+
+export async function refreshWorkspace(target: string) {
+  if (!nativeAgents(target) || projectAt(target)) return;
+  try {
+    const item = await inspectProject(target, socketPath);
+    if (isReadable(item)) rememberWorkspace(target, item.cwd);
+  } catch {
+    // A hidden project can disappear when its registration is removed.
+  }
+}
+
 export function projectAt(target: string) {
   const item = catalog.get(target);
   if (discoveryError) return;
-  const agents = projectAgents.get(target) ?? [];
+  const agents = nativeAgents(target) ?? [];
   if (item) return { cwd: item.cwd, online: isReadable(item), agents,
     ...(item.capabilities && { capabilities: item.capabilities }),
   };
   const workspace = workspaces.get(target);
-  if (workspace) return { ...workspace, online: !acpDiscoveryError, agents };
+  if (workspace) return { ...workspace, online: devices.some((item) => item.id === target.split('/')[0] && item.online), agents };
 }
 
 export function conversationTarget(target: string) {
@@ -80,7 +98,7 @@ export function projects(): Project[] {
       target,
       ...(workspaceTargets.has(target) && { conversationTarget: workspaceTargets.get(target) }),
       cwd: p.cwd,
-      agents: online ? projectAgents.get(target) ?? [] : [],
+      agents: online ? nativeAgents(target) ?? [] : [],
       connected: !discoveryError && p.online,
       online,
       status: p.lifecycle?.status ?? 'active',

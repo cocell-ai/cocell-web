@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec "${CLAUDE_APP_SERVER_BIN:?Set CLAUDE_APP_SERVER_BIN to the absolute path of the Claude server executable}" proxy

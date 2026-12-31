@@ -5,7 +5,7 @@ import { X, ListPlus, FileText, Sparkles } from 'lucide-react';
 
 import { ArrowUp, LoaderCircle, Square } from 'lucide-react';
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
-import type { SessionConfigOption } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption } from '@cocell/acp-chat';
 import { api } from './api';
 import type { Entry, ModelPreferences, State } from '../shared';
 import { deviceOf } from './AgentPicker';
@@ -102,7 +102,11 @@ export function Composer({
     el.style.height = 'auto';
     el.style.height = el.scrollHeight + 'px';
   }, [area, draft]);
-  async function send() {
+  // On mobile, blurring the textarea can move the target before pointerup.
+  function keepInputFocus(event: React.PointerEvent<HTMLButtonElement>) {
+    if (document.activeElement === area.current) event.preventDefault();
+  }
+  async function send(enqueue = queue) {
     if (cannotSend) return;
     setSending(true);
     setError('');
@@ -122,7 +126,7 @@ export function Composer({
           if (localStorage.getItem(draftKey) === draft) localStorage.removeItem(draftKey);
         } catch {}
         if (mounted.current && source === location.hash) created?.(result);
-      } else if (queue) {
+      } else if (enqueue) {
         await api('queue', { id, text });
       } else {
         await api('send', { id, text, images: images.length ? images : undefined, file });
@@ -150,8 +154,9 @@ export function Composer({
           <button
             className="icon"
             aria-label="撤销排队"
+            onPointerDown={keepInputFocus}
             onClick={() =>
-              api('queue', { id })
+              api('queue', { id, expected: state.queued })
                 .then(() => setDraft((v) => [v, state.queued].filter(Boolean).join('\n')))
                 .catch((e) => setError(e.message))
             }
@@ -243,17 +248,27 @@ export function Composer({
           {!status && (
             <Settings disabled={state.busy || sending} onBusyChange={setChanging} load={settings} />
           )}
+          {state.busy && state.steering && text && !state.queued && (
+            <button
+              type="button"
+              className="icon"
+              disabled={cannotSend}
+              aria-label="排队发送"
+              title="本轮完成后发送"
+              onPointerDown={keepInputFocus}
+              onClick={() => void send(true)}
+            >
+              <ListPlus />
+            </button>
+          )}
           {(!state.busy || (text && !state.queued)) && (
             <button
               type="button"
               className={queue ? 'icon' : 'icon primary'}
               disabled={cannotSend}
               aria-label={sendLabel}
-              title={queue ? '本轮完成后发送' : state.busy ? '追加到当前轮' : undefined}
-              onPointerDown={(e) => {
-                // Keep the mobile toolbar from moving between pointer down and click.
-                if (document.activeElement === area.current) e.preventDefault();
-              }}
+              title={queue ? '本轮完成后发送' : state.busy ? '优先交给 Agent 处理' : undefined}
+              onPointerDown={keepInputFocus}
               onClick={() => void send()}
             >
               {sending ? <LoaderCircle className="spin" /> : queue ? <ListPlus /> : <ArrowUp />}
@@ -263,6 +278,7 @@ export function Composer({
             <button
               className="icon stop"
               aria-label="停止生成"
+              onPointerDown={keepInputFocus}
               onClick={() => api('cancel', { id }).catch((e) => setError(e.message))}
             >
               <Square size={15} fill="currentColor" />

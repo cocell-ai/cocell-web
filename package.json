@@ -8,11 +8,9 @@
   "scripts": {
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "start": "node server/index.ts",
-    "start:device": "node server/device-chat.ts"
+    "start": "node server/index.ts"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.15.0",
     "@cocell/acp-chat": "link:../acp-chat",
     "@cocell/cli": "link:../co-cell",
     "highlight.js": "^11.12.0",

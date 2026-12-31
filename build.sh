@@ -13,7 +13,6 @@ pnpm build
 # Install the Core API library and the Web server's runtime dependencies.
 npm install --prefix "$artifacts/runtime" --prefer-offline --no-audit --no-fund \
   --ignore-scripts --omit=optional "$artifacts"/cli/cocell-cli-*.tgz \
-  "@agentclientprotocol/sdk@$(node -p "require('./package.json').dependencies['@agentclientprotocol/sdk']")" \
   "postgres@$(node -p "require('./package.json').dependencies.postgres")" \
   "httpxy@$(node -p "require('./package.json').dependencies.httpxy")" \
   "ws@$(node -p "require('./package.json').dependencies.ws")"

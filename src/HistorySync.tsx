@@ -4,6 +4,7 @@ import { api } from './api';
 import { deviceOf, projectName } from './AgentPicker';
 
 export function agentLabel(name: string) {
+  if (name === 'gemini') return 'Gemini';
   return name === 'codex' ? 'Codex' : name === 'claude-code' ? 'Claude Code' : name;
 }
 
@@ -25,7 +26,8 @@ export function HistorySync({
   const project = projects.find((p) => p.target === (target || picked));
   const targetLabel = (value: string) => deviceOf(value) + '/' + projectName(value);
   const [tool, choose] = useState(initialAgent);
-  const agent = project?.agents.find((a) => a === tool) ?? project?.agents[0];
+  const agents = project?.agents ?? [];
+  const agent = agents.find((a) => a === tool) ?? agents[0];
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     const el = dialog.current!;
@@ -69,7 +71,7 @@ export function HistorySync({
       {project?.online && agent ? (
         <>
           <div className="history-tools">
-            {project.agents.map((a) => (
+            {agents.map((a) => (
               <button
                 key={a}
                 aria-pressed={a === agent}
@@ -92,7 +94,7 @@ export function HistorySync({
         </>
       ) : (
         <>
-          {(target || picked) && <p className="history-target">项目离线或工具不可用</p>}
+          {(target || picked) && <p className="history-target">{project?.online ? '当前工具不支持导入原生对话' : '项目离线或工具不可用'}</p>}
           <footer>
             <button onClick={() => close()}>取消</button>
           </footer>
@@ -123,8 +125,10 @@ function HistoryList({
   const [next, setNext] = useState<string>();
   const [error, fail] = useState('');
   const [loading, setLoading] = useState(true);
+  const [requested, request] = useState(agent !== 'gemini');
   const [retry, refresh] = useState(0);
   useEffect(() => {
+    if (!requested) return;
     const controller = new AbortController();
     const { signal } = controller;
     setLoading(true);
@@ -148,7 +152,16 @@ function HistoryList({
         if (!signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [target, agent, pages, cursor, retry]);
+  }, [target, agent, pages, cursor, retry, requested]);
+  if (!requested) return (
+    <>
+      <p className="history-target">读取列表和导入时，Gemini CLI 可能调用模型生成摘要并写回历史。</p>
+      <footer>
+        <button onClick={close}>取消</button>
+        <button className="primary" onClick={() => request(true)}>读取 Gemini 对话</button>
+      </footer>
+    </>
+  );
   async function submit(id: string) {
     if (saving) return;
     setSaving(true);
@@ -174,7 +187,7 @@ function HistoryList({
           <button className="row" type="button" key={row.id} disabled={saving} onClick={() => void submit(row.id)}>
             <span>
               {row.title || '未命名对话'}
-              {row.updated > 0 && <small>{new Date(row.updated).toLocaleString()}</small>}
+              {row.timeLabel ? <small>{row.timeLabel} · {row.id.slice(0, 8)}</small> : row.updated > 0 && <small>{new Date(row.updated).toLocaleString()}</small>}
             </span>
           </button>
         ))}

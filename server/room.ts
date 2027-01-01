@@ -1,8 +1,6 @@
 import { decodeReply, encodeReply } from './async-prompts.ts';
 import { nativeCommand } from './native-config.ts';
 import { NativeRpc } from './native-rpc.ts';
-import { claudeAdapter } from './native-claude.ts';
-import { codexAdapter } from './native-codex.ts';
 import { socketPath } from './mode.ts';
 import type { NativeAdapter, NativeHooks } from './native-types.ts';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +13,7 @@ import { change, markOpened, remember, visible, type NativeEntry as Entry } from
 import { preparePrompt, promptParts, type FirstPrompt, type PromptInput } from './prompt.ts';
 import { summary } from './compact.ts';
 import { transcriptPage, TranscriptVersions } from './transcript-window.ts';
-import { Problem } from './problem.ts';
+import { NativeSessionInUse, Problem } from './problem.ts';
 
 type InitializeResponse = {
   steering: boolean;
@@ -26,7 +24,7 @@ type InitializeResponse = {
   };
 };
 type ListSessionsResponse = {
-  sessions: Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string }>;
+  sessions: Array<{ sessionId: string; cwd: string; title?: string; updatedAt?: string; timeLabel?: string }>;
   nextCursor?: string | null;
 };
 type PromptResponse = { stopReason: 'end_turn' | 'cancelled' | 'max_tokens' | 'max_turn_requests' | 'refusal' };
@@ -38,7 +36,7 @@ type NativeConnection = {
     request(method: 'session/list', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<ListSessionsResponse>;
     request(method: 'session/new', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<{ sessionId: string; configOptions?: SessionConfigOption[] }>;
     request(method: 'session/load', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<{ configOptions?: SessionConfigOption[]; readOnly?: boolean }>;
-    request(method: 'session/set_config_option', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<{ configOptions: SessionConfigOption[] }>;
+    request(method: 'session/set_config_option', params: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<{ configOptions?: SessionConfigOption[] }>;
     request<T = any>(method: string, params?: unknown, options?: { cancellationSignal?: AbortSignal }): Promise<T>;
     notify(method: string, params?: unknown): Promise<void>;
   };
@@ -118,11 +116,6 @@ export function subscribe(e: Entry, listener: Listener, position?: TranscriptPos
     if (!listeners.size) subscribers.delete(e.id);
   };
 }
-class NativeSessionInUse extends Problem {
-  constructor() {
-    super('原生客户端正在使用这段会话，请先在那里关闭会话后重试', 409);
-  }
-}
 
 // The native cursor selects a batch. end pages within that batch when one turn
 // exceeds the browser's byte or message budget. No reader owns a live session.
@@ -148,6 +141,12 @@ async function storedHistory(e: Entry, token?: string, signal?: AbortSignal, com
   const cancel = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     await worker.ready;
+    if (!worker.read) {
+      if (token) throw new Problem('对话分页已更新，请刷新后重试', 409);
+      // Require an explicit resume before loading an agent that writes during replay.
+      e.released = true;
+      return { entry: visible(e), items: [], released: true };
+    }
     const snapshot = new Room(worker, true);
     const seen = new Set<string>();
     snapshot.entry = e;
@@ -306,16 +305,19 @@ export function draftSkills(target: string, agent: string) {
 async function withSessionList<T>(target: string, agent: string,
   run: (list: (cursor?: string) => Promise<ListSessionsResponse>, cwd: string) => Promise<T>) {
   const { cwd } = projectFor(target, agent);
-  const worker = acquire(target, agent);
+  const native = nativeCommand(target, agent);
+  const worker = native?.list ? undefined : acquire(target, agent);
   const options = deadline();
   try {
-    const init = await worker.ready;
-    if (!init.agentCapabilities?.sessionCapabilities?.list)
+    if (worker && !(await worker.ready).agentCapabilities?.sessionCapabilities?.list)
       throw new Problem('该 Agent 不支持列出原生对话', 501);
     const list = async (cursor?: string) => {
       projectFor(target, agent, cwd);
       options.cancellationSignal.throwIfAborted();
-      const page = await worker.conn.agent.request('session/list', { cwd, cursor }, options);
+      if (native?.list && cursor !== undefined) throw new Problem('无效的会话分页参数');
+      const page: ListSessionsResponse = native?.list
+        ? await native.list(target.split('/')[0], native.command, cwd, options.cancellationSignal, socketPath)
+        : await worker!.conn.agent.request('session/list', { cwd, cursor }, options);
       projectFor(target, agent, cwd);
       return { ...page, sessions: page.sessions.filter((session) =>
         session.cwd === cwd && session.sessionId && session.sessionId.length <= 512) };
@@ -326,7 +328,7 @@ async function withSessionList<T>(target: string, agent: string,
     if (options.cancellationSignal.aborted) throw new Problem('读取原生对话列表超时，请重试', 504);
     throw new Problem('无法读取原生对话列表，请检查 Agent 和设备状态', 503);
   } finally {
-    worker.inFlight--;
+    if (worker) worker.inFlight--;
   }
 }
 
@@ -336,7 +338,7 @@ export function history(target: string, agent: string, cursor?: string) {
     return {
       sessions: page.sessions.map((session) => ({
         id: session.sessionId, title: (session.title || '').slice(0, 120),
-        updated: Date.parse(session.updatedAt || '') || 0,
+        updated: Date.parse(session.updatedAt || '') || 0, timeLabel: session.timeLabel,
       })),
       next: page.nextCursor || undefined,
     };
@@ -352,7 +354,8 @@ export function importConversation(target: string, agent: string, sid: string) {
       const session = page.sessions.find((item) => item.sessionId === sid);
       if (session) {
         const row = remember({ target, cwd, agent, sid, title: (session.title || '').slice(0, 120),
-          updated: Date.parse(session.updatedAt || '') || 0 });
+          // CLI lists with only relative times use the import time for Web recents.
+          updated: session.timeLabel ? Date.now() : Date.parse(session.updatedAt || '') || 0 });
         await markOpened(row);
         return visible(row);
       }
@@ -441,7 +444,7 @@ async function start(target: string, agent: string, e?: Entry, first?: FirstProm
           throw new Problem('Agent 未能应用所选会话设置');
       }
       await markOpened(r.entry);
-      r.send(first);
+      await r.send(first);
     }
     if (worker.closed || r.closed) throw new Problem('Agent 已断开');
     projectFor(target, agent, cwd);
@@ -592,10 +595,10 @@ class Worker {
           : { action: a.decline ? 'decline' : 'cancel' };
       },
     };
-    const command = nativeCommand(target, agent);
-    if (!command) throw new Problem('该设备未配置此 Agent', 403);
-    const rpc = new NativeRpc(target.split('/')[0], command, socketPath);
-    const adapter = command === 'codex-app-server' ? codexAdapter(rpc, hooks) : claudeAdapter(rpc, hooks);
+    const native = nativeCommand(target, agent);
+    if (!native) throw new Problem('该设备未配置此 Agent', 403);
+    const rpc = new NativeRpc(target.split('/')[0], native.command, socketPath);
+    const adapter = native.adapter(rpc, hooks);
     this.read = adapter.read;
     this.conn = {
       signal: rpc.signal,
@@ -749,6 +752,7 @@ export class Room {
         await this.conn.agent.request('_session/checkAnswer', { sessionId: this.entry.sid }, deadline());
       return;
     }
+    if (this.readOnly) throw new NativeSessionInUse();
     if (!prompt || prompt.status !== 'open') throw new Problem('该问题已提交或已失效', 409);
     if (this.closed || this.changing || this.releasing || this.steering || this.queued)
       throw new Problem('当前对话暂时无法接收回答，请稍后重试', 422);
@@ -765,8 +769,9 @@ export class Room {
       change(this.entry, this.entry.title, true);
     } catch (error: any) {
       if (this.promptFor(callId)?.status === 'answered') return;
-      if (typeof error?.code === 'number') {
+      if (error instanceof Problem || typeof error?.code === 'number') {
         this.setPrompt(prompt);
+        if (error instanceof Problem) throw error;
         throw new Problem('Agent 未接收回答，请稍后重试', 422);
       }
       this.setPrompt({ ...prompt, status: 'unknown' });
@@ -818,7 +823,9 @@ export class Room {
         { sessionId: this.entry.sid, configId, value },
         deadline(),
       );
-      this.options = result.configOptions;
+      // Some native setters acknowledge the choice without returning a fresh option list.
+      this.options = result.configOptions ?? this.options.map((item) =>
+        item.id === configId && item.type === 'select' ? { ...item, currentValue: value } : item);
       this.last = Date.now();
     } catch {
       throw new Problem('Agent 未能切换设置');
@@ -931,6 +938,7 @@ export class Room {
     this.emit();
   }
   async submit(first: FirstPrompt) {
+    if (this.readOnly) throw new NativeSessionInUse();
     if (this.closed) throw new Problem('Agent 已断开，请重新打开对话', 503);
     if (this.steering) throw new Problem('上一条消息仍在发送，请稍后再试', 409);
     if (!this.busy || !this.worker.supportsSteering) return this.send(first);
@@ -946,7 +954,8 @@ export class Room {
         sessionId: sid,
         prompt: promptParts(first),
       }, deadline());
-    } catch {
+    } catch (error) {
+      if (error instanceof Problem) throw error;
       throw new Problem('未确认插队结果，请先核对对话再试', 502);
     } finally {
       this.steering = false;
@@ -969,29 +978,40 @@ export class Room {
       throw new Problem('未确认插队结果，请先核对对话再试', 502);
     if (this.closed) throw new Problem('Agent 已断开，未发送消息', 503);
     if (this.busy) this.queue(first.text);
-    else this.send(first);
+    else await this.send(first);
   }
 
-  send(first: FirstPrompt) {
+  async send(first: FirstPrompt) {
     const { text, images, file } = first;
     const { target, agent, cwd } = this.entry;
     projectFor(target, agent, cwd);
     validatePrompt(this, first);
     if (this.changing || this.releasing) throw new Problem('请等待当前操作完成');
     if (this.busy) throw new Problem('当前对话正在生成', 409);
-    this.busy = true;
+    const params = { sessionId: this.entry.sid, prompt: promptParts(first) };
+    // Keep the draft and transcript untouched until the adapter has checked
+    // ownership and accepted the prompt. Generation continues asynchronously.
+    let completion: Promise<PromptResponse>;
+    this.steering = true;
     this.prompting = true;
+    try {
+      ({ completion } = await this.conn.agent.request<{ completion: Promise<PromptResponse> }>(
+        '_session/beginPrompt', params, deadline()));
+    } catch (error) {
+      this.prompting = false;
+      if (error instanceof Problem) throw error;
+      throw new Problem('未确认发送结果，请先核对对话再试', 502);
+    } finally {
+      this.steering = false;
+    }
+    this.busy = true;
     change(this.entry, this.entry.title, true);
     this.apply({ type: 'start' });
     for (const content of images) this.update({ sessionUpdate: 'user_message_chunk', content });
     const caption = (file ? '[文件 ' + file.name + '] ' : '') + text;
     if (caption) this.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: caption } });
     let completed = false;
-    void this.conn.agent
-      .request<PromptResponse>('session/prompt', {
-        sessionId: this.entry.sid,
-        prompt: promptParts(first),
-      })
+    void completion
       .then((r) => {
         completed = r.stopReason === 'end_turn';
         this.apply({ type: 'stop', reason: r.stopReason });
@@ -1010,7 +1030,12 @@ export class Room {
     this.queued = undefined;
     if (next && completed && !this.closed) {
       try {
-        this.send(preparePrompt({ text: next }));
+        void this.send(preparePrompt({ text: next })).catch((error) => {
+          if (!this.closed) this.update({
+            sessionUpdate: 'notice', severity: 'warning',
+            title: (error instanceof Problem ? error.message : '排队消息发送失败') + ' 排队消息：' + next,
+          });
+        });
       } catch {
         this.close('项目或工具已变更，未发送排队消息');
       }

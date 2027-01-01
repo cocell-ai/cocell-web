@@ -26,7 +26,7 @@ export type Entry = {
   updated: number;
 };
 export type HistoryPage = {
-  sessions: Pick<Entry, 'id' | 'title' | 'updated'>[];
+  sessions: (Pick<Entry, 'id' | 'title' | 'updated'> & { timeLabel?: string })[];
   next?: string | null;
 };
 export type ConversationHistory = {

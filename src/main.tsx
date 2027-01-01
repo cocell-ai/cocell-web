@@ -801,14 +801,17 @@ function Chat({
         {status && <small>{status}</small>}
         {(state.released || resuming) && (
           <div className="line">
-            <small className="grow">此会话未连接到 Web</small>
+            <small className="grow">{entry.agent === 'gemini'
+              ? '继续会话后将加载 Gemini 历史，请先关闭设备上正在使用此会话的终端。'
+              : '此会话未连接到 Web'}</small>
             <button className="primary" disabled={resuming || releasing || !!status} onClick={() => void resumeInWeb()}>
               {resuming ? '正在恢复…' : '在 Web 继续'}
             </button>
           </div>
         )}
         {nativeSession && <small>在设备上打开 <code>{entry.agent.includes('codex')
-          ? 'codex resume ' + nativeSession : nativeSession}</code></small>}
+          ? 'codex resume ' + nativeSession
+          : entry.agent === 'gemini' ? 'gemini --resume ' + nativeSession : nativeSession}</code></small>}
         {(error || (state.error && !state.released)) && <div role="alert">{error || state.error}</div>}
         {entry.target && (
           <div hidden={state.released || resuming}>

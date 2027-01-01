@@ -2,6 +2,16 @@ import { modelSettings, selectSetting, speedSetting } from '../shared.ts';
 import { randomUUID } from 'node:crypto';
 import type { NativeRpc } from './native-rpc.ts';
 import type { NativeAdapter, NativeHooks } from './native-types.ts';
+import { writerProblem } from './problem.ts';
+
+function promptError(error: unknown): never {
+  switch ((error as { code?: number })?.code) {
+    case -32004: throw writerProblem('Claude', 'busy');
+    case -32005: throw writerProblem('Claude', 'unknown');
+    case -32006: throw writerProblem('Claude', 'stale');
+    default: throw error;
+  }
+}
 
 type Turn = { resolve: (value: any) => void; reject: (error: Error) => void };
 type Session = {
@@ -456,9 +466,10 @@ export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter
           };
         }
         case 'session/load':
-          await rpc.request('session/resume', { cwd: params.cwd, sessionId: params.sessionId }, signal);
+          await rpc.request('session/resume', { cwd: params.cwd, sessionId: params.sessionId }, signal).catch(promptError);
           await attach(params.sessionId, params.cwd, true);
           return { configOptions: await modelOptions(params.sessionId) };
+        case '_session/beginPrompt':
         case 'session/prompt': {
           const session = sessions.get(params.sessionId);
           if (!session || session.turn) throw new Error('Claude session unavailable or busy');
@@ -480,9 +491,9 @@ export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter
             );
           } catch (error) {
             session.turn = undefined;
-            throw error;
+            promptError(error);
           }
-          return completion;
+          return method === '_session/beginPrompt' ? { completion } : completion;
         }
         case '_session/steering': {
           const content = params.prompt.map((part: any) => ({ type: 'text', text: part.text ?? '' }));
@@ -492,7 +503,7 @@ export function claudeAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter
             return { outcome: 'injected' };
           } catch (error: any) {
             if (error?.code === -32002) return { outcome: 'promptRequired', reason: 'noRunningTurn' };
-            throw error;
+            promptError(error);
           }
         }
         case 'session/close':

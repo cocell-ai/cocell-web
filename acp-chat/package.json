@@ -1,0 +1,56 @@
+{
+  "name": "@cocell/acp-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./style.css": "./dist/style.css",
+    "./state": {
+      "types": "./dist/state.d.ts",
+      "import": "./dist/state.js"
+    }
+  },
+  "scripts": {
+    "dev": "vite playground --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build && tsc -p tsconfig.lib.json",
+    "build:demo": "vite build playground --outDir ../demo --emptyOutDir",
+    "fixtures:sync": "node scripts/sync-fixtures.mjs",
+    "test:fixtures": "node --test scripts/*.test.mjs",
+    "test:ui": "playwright test",
+    "test": "pnpm typecheck && pnpm build && pnpm test:fixtures && pnpm test:ui"
+  },
+  "dependencies": {
+    "katex": "0.16.47",
+    "lucide-react": "^0.545.0",
+    "mermaid": "12.2.0",
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "6.0.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0"
+  }
+}

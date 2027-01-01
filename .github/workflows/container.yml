@@ -37,13 +37,6 @@ jobs:
           path: co-cell
           persist-credentials: false
 
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: cocell-ai/acp-chat
-          ref: 4b628c1e6f1eb90aff96e1493c71b02b7101d0f4
-          path: acp-chat
-          persist-credentials: false
-
       - uses: pnpm/action-setup@v6.1.1
         with:
           version: 10.33.4
@@ -54,7 +47,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             co-cell/pnpm-lock.yaml
-            acp-chat/pnpm-lock.yaml
+            co-cell-web/acp-chat/pnpm-lock.yaml
             co-cell-web/pnpm-lock.yaml
 
       - name: Build and test the image

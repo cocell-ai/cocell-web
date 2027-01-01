@@ -1,0 +1,7 @@
+The generated upstream.json includes modified material from:
+  https://github.com/agentclientprotocol/codex-acp/tree/39db6945183e308712631e1f2ecec94f2ce4139c
+  https://github.com/agentclientprotocol/claude-agent-acp/tree/37be4f3713172c663ab048485f34e683e117bdc7
+
+The upstream snapshots were projected into ACP Chat events. Source lines and
+original digests identify the source records. Synthetic events are marked.
+See the respective Apache License, Version 2.0, texts in this directory.

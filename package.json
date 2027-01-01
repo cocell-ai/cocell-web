@@ -11,7 +11,7 @@
     "start": "node server/index.ts"
   },
   "dependencies": {
-    "@cocell/acp-chat": "link:../acp-chat",
+    "@cocell/acp-chat": "link:acp-chat",
     "@cocell/cli": "link:../co-cell",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",

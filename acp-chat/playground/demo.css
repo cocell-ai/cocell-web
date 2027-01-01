@@ -1,0 +1,152 @@
+body {
+  margin: 0;
+}
+.demo {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  font:
+    14px system-ui,
+    sans-serif;
+  color: #36382e;
+  background: #fcfcf9;
+}
+.demo-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.demo-bar,
+.demo-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 20px;
+  background: #f4f4ee;
+  border-bottom: 1px solid #e4e5db;
+}
+.demo-bar strong {
+  letter-spacing: -0.5px;
+  font-size: 16px;
+}
+.badge {
+  font-size: 11px;
+  color: #626d50;
+  background: #e4e8db;
+  padding: 2px 6px;
+  border-radius: 5px;
+  margin-right: 12px;
+}
+.demo-bar select {
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  background: #fcfcf9;
+  border: 1px solid #ddded4;
+  border-radius: 8px;
+  padding: 7px;
+}
+.demo-bar output {
+  margin-left: auto;
+  white-space: nowrap;
+  color: #777a6b;
+  font:
+    12px ui-monospace,
+    monospace;
+}
+.demo-bar button,
+.demo-link button {
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  background: none;
+  color: #484d3b;
+  border-radius: 8px;
+  border: none;
+}
+.demo-bar button:hover,
+.demo-link button:hover {
+  background: #e6e9dd;
+}
+.demo-bar button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.demo-bar svg,
+.demo-link svg {
+  width: 16px;
+}
+.demo-link {
+  position: absolute;
+  bottom: 20%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 85%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  border: 1px solid #daddce;
+  border-radius: 12px;
+  box-shadow: 0 8px 34px #353e241a;
+}
+@media (max-width: 600px) {
+  .demo-bar {
+    gap: 0;
+    padding: max(4px, env(safe-area-inset-top)) 4px 4px;
+  }
+  .demo-bar strong {
+    display: none;
+  }
+  .badge {
+    flex: none;
+    margin: 0 4px;
+  }
+  .demo-bar button {
+    height: 42px;
+    width: 36px;
+    flex: none;
+  }
+  .demo-bar select {
+    font-size: 13px;
+    padding: 6px 2px;
+  }
+  .demo-bar output {
+    font-size: 10px;
+    padding-left: 3px;
+  }
+}
+.record-note {
+  font-size: 12px;
+  background: #f4f4ee;
+  padding: 6px 12px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  color: #58634a;
+  position: relative;
+  z-index: 4;
+}
+.record-note summary {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.record-note pre {
+  position: absolute;
+  top: 100%;
+  right: 8px;
+  max-width: 94vw;
+  max-height: 42vh;
+  overflow: auto;
+  padding: 14px;
+  background: #292923;
+  color: #fafaf6;
+  border-radius: 10px;
+  margin: 0;
+  box-sizing: border-box;
+}
+.demo-bar select {
+  max-width: min(50vw, 400px);
+}

@@ -1,4 +1,4 @@
-import { api, inspectProject, listDeviceProjects, listProjects, type DeviceInfo, type ProjectInfo } from '@cocell/cli/api';
+import { api, inspectProject, listDeviceProjects, listDevices, listProjects, type DeviceInfo, type ProjectInfo } from '@cocell/cli/api';
 import type { DeviceStatus, Project } from '../shared.ts';
 import { discoverManaged, nativeAgents } from './native-config.ts';
 import { localMode, socketPath } from './mode.ts';
@@ -22,7 +22,8 @@ async function discover() {
   try {
     const [items, discoveredDevices] = await Promise.all([
       localMode ? listDeviceProjects('local', socketPath) : listProjects(),
-      localMode ? [{ id: 'local', online: true }] :
+      localMode ? listDevices(socketPath).then(rows => rows.filter(row => row.id === 'local'))
+        .catch(() => [{ id: 'local', online: true }]) :
         api<DeviceInfo[]>('devices', 'GET', undefined, AbortSignal.timeout(2500))
           .then((items) => items.filter((item) => !item.revokedAt)).catch(() => undefined),
     ]);

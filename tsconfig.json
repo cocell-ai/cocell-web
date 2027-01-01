@@ -11,5 +11,5 @@
     "jsx": "react-jsx",
     "skipLibCheck": true
   },
-  "include": ["src", "server", "scripts", "shared.ts"]
+  "include": ["src", "server", "shared.ts"]
 }

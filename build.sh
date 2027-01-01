@@ -25,4 +25,8 @@ chat="$artifacts/runtime/node_modules/@cocell/acp-chat"
 mkdir -p "$chat/dist"
 cp ./acp-chat/package.json "$chat/"
 cp ./acp-chat/dist/state.js "$chat/dist/"
-docker buildx build --load --build-context runtime="$artifacts/runtime" -t "${COCELL_WEB_IMAGE:-co-cell-web:dev}" .
+docker buildx build --load \
+  --label "org.opencontainers.image.version=$(node -p "require('./package.json').version")" \
+  --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+  --label "ai.cocell.core.revision=$(git -C ../co-cell rev-parse HEAD)" \
+  --build-context runtime="$artifacts/runtime" -t "${COCELL_WEB_IMAGE:-co-cell-web:dev}" .

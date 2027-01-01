@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { manage, pool } from './maintenance';
+import { manage, names, pool } from './maintenance';
 
 type Catalog = {
   model: string;
@@ -12,14 +12,14 @@ type Catalog = {
 type Kind = 'skill' | 'mcp';
 type Payload = { text?: string; server?: { url?: string; command?: string; args?: string[] } };
 const message = (e: unknown) => (e instanceof Error ? e.message : '请求失败');
-export function DeviceContent({ device, targets }: { device: string; targets: string[] }) {
+export function DeviceContent({ device, targets, gemini }: { device: string; targets: string[]; gemini: boolean }) {
   const [agent, set] = useState('codex');
   return (
     <>
       <div className="m-row">
-        {['codex', 'claude'].map((c) => (
+        {(['codex', 'claude', 'gemini'] as const).filter(c => gemini || c !== 'gemini').map((c) => (
           <button key={c} aria-pressed={agent === c} onClick={() => set(c)}>
-            {c === 'codex' ? 'Codex' : 'Claude Code'}
+            {names[c]}
           </button>
         ))}
       </div>
@@ -28,6 +28,7 @@ export function DeviceContent({ device, targets }: { device: string; targets: st
   );
 }
 function Config({ device, targets, component }: { device: string; targets: string[]; component: string }) {
+  const gemini = component === 'gemini';
   const [data, set] = useState<Catalog>();
   const [busy, lock] = useState(false);
   const [result, report] = useState('');
@@ -141,16 +142,16 @@ function Config({ device, targets, component }: { device: string; targets: strin
   return (
     <fieldset className="config" disabled={busy}>
       <details>
-        <summary>模型与服务地址 {data.provider && ' · ' + data.provider}</summary>
+        <summary>{gemini ? '默认模型' : '模型与服务地址'} {data.provider && ' · ' + data.provider}</summary>
         <form
           key={data.revision}
           onSubmit={(e) => {
             e.preventDefault();
             const form = new FormData(e.currentTarget);
-            if (!confirm('保存到设备的用户配置？切换地址前请核对可信域名，原有认证信息可能随请求发送。'))
+            if (!confirm(gemini ? '保存 Gemini 默认模型到设备？' : '保存到设备的用户配置？切换地址前请核对可信域名，原有认证信息可能随请求发送。'))
               return;
             void run(async () => {
-              const url = String(form.get('url')).trim();
+              const url = String(form.get('url') ?? '').trim();
               await manage(device, 'settings', {
                 component,
                 revision: data.revision,
@@ -166,10 +167,10 @@ function Config({ device, targets, component }: { device: string; targets: strin
             默认模型
             <input name="model" defaultValue={data.model} placeholder="沿用 Agent 默认值" />
           </label>
-          <label>
+          {!gemini && <label>
             服务地址
             <input name="url" type="url" defaultValue={data.url} placeholder="默认地址或环境变量" />
-          </label>
+          </label>}
           <small>将重新序列化用户配置，保留本机备份。登录请在设备终端使用原生 CLI，密钥不参与同步。</small>
           <button>保存配置</button>
         </form>
@@ -192,7 +193,7 @@ function Config({ device, targets, component }: { device: string; targets: strin
                 <small>
                   {row.url || '默认地址'} · {skills.length} 个 Skill 不同 · 缺少 {missing.length} 个 MCP
                 </small>
-                <button onClick={() => void run(() => copyModel(id))}>同步模型与地址</button>
+                <button onClick={() => void run(() => copyModel(id))}>{gemini ? '同步模型' : '同步模型与地址'}</button>
               </div>
             );
           })}

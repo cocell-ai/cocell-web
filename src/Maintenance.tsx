@@ -131,10 +131,12 @@ export function Batch({
           {checking ? '查询中…' : '检查更新'}
         </button>
         {(['update', 'install', 'restart', 'rollback'] as const).map((action) =>
-          action === 'install' && component === 'cocell' ? null : (
+          (action === 'install' && component === 'cocell') ||
+          (action === 'restart' && component === 'gemini') ? null : (
             <button
               key={action}
-              disabled={!selected.length}
+              disabled={!selected.length || (component === 'gemini' &&
+                selected.some(d => !info[d]?.apps.some(app => app.id === 'gemini')))}
               onClick={() => open({ component, action, devices: selected })}
             >
               {actions[action]}
@@ -489,15 +491,17 @@ function Software({
   const [busy, set] = useState(false);
   const id = app.id;
   const service = app.service;
-  const operations: Action[] = app.version ? ['update'] : ['install'];
+  const hasService = id !== 'claude' && id !== 'gemini';
+  const externalGemini = id === 'gemini' && !app.managed;
+  const operations: Action[] = app.version && !externalGemini ? ['update'] : ['install'];
   if (app.previous) operations.push('rollback');
-  if (id !== 'claude')
+  if (hasService)
     operations.push(
       ...(service.state === 'active' ? (['restart', 'stop'] as const) : (['start'] as const)),
       service.enabled ? 'disable' : 'enable',
     );
-  if (app.version) operations.push(app.automatic ? 'manual' : 'automatic');
-  if (app.version && id !== 'cocell') operations.push('remove');
+  if (app.version && !externalGemini) operations.push(app.automatic ? 'manual' : 'automatic');
+  if (app.version && !externalGemini && id !== 'cocell') operations.push('remove');
   async function check(op: string) {
     if (op === 'probe' && !confirm('将发送一条最小测试消息，可能产生模型费用。继续？')) return;
     set(true);
@@ -524,12 +528,18 @@ function Software({
         {latest && latest !== app.version ? <ArrowUpCircle /> : latest ? <CircleCheck /> : null}
       </summary>
       <div className="m-caption">
-        {id !== 'claude' && (
+        {hasService && (
           <>
             {stateName[service.state] ?? service.state}
             {service.pid ? ' · PID ' + service.pid + ' · ' + bytes(service.memory) : ''} ·{' '}
             {service.enabled ? '开机自启' : '未自启'}
           </>
+        )}
+        {externalGemini && app.version && (
+          <div>检测到本机安装。若未显示 Gemini，请在设备上执行 cocell manager enable 并重启 Connector。需保留文件或终端权限时请带上原有参数。</div>
+        )}
+        {id === 'gemini' && (
+          <div>按需启动。首次安装或卸载后，请在空闲时重启 CoCell。请在设备终端运行 gemini 登录。</div>
         )}
         {latest !== undefined && <div>最新版本 {latest ? short(latest) : '查询失败'}</div>}
         {app.previous && <div>可回退至 {short(app.previous)}</div>}
@@ -547,16 +557,12 @@ function Software({
             </button>
           ))}
         {['codex', 'claude'].includes(id) && (
-          <>
-            <button disabled={busy} onClick={() => void check('auth')}>
-              登录状态
-            </button>
-            <button disabled={busy} onClick={() => void check('probe')}>
-              测试模型
-            </button>
-          </>
+          <button disabled={busy} onClick={() => void check('auth')}>登录状态</button>
         )}
-        {id !== 'claude' && (
+        {['codex', 'claude', 'gemini'].includes(id) && (
+          <button disabled={busy} onClick={() => void check('probe')}>测试模型</button>
+        )}
+        {hasService && (
           <button disabled={busy} onClick={() => void check('logs')}>
             服务日志
           </button>
@@ -633,10 +639,10 @@ export function Maintenance({
             <RefreshCw /> 刷新会话
           </button>
           {info.apps
-            .filter((app) => ['codex', 'claude'].includes(app.id))
+            .filter((app) => ['codex', 'claude', 'gemini'].includes(app.id))
             .map((app) => {
               const rooms = info.rooms.filter(
-                (r) => r.agent === (app.id === 'codex' ? 'codex' : 'claude-code'),
+                (r) => r.agent === (app.id === 'claude' ? 'claude-code' : app.id),
               );
               const ids = [
                 ...new Set([...rooms.map((r) => r.sid), ...(app.sessions ?? []).map((s) => s.id)]),
@@ -646,7 +652,7 @@ export function Maintenance({
                   <h3>
                     {names[app.id]} · {ids.length}
                   </h3>
-                  {!app.sessions && <small>无法查询原生会话，仅显示 Web 中的连接。</small>}
+                  {!app.sessions && <small>仅显示 Web 中的连接，无法查询原生会话。</small>}
                   {ids.map((id) => {
                     const room = rooms.find((r) => r.sid === id);
                     const native = app.sessions?.find((s) => s.id === id);
@@ -696,7 +702,7 @@ export function Maintenance({
         </>
       )}
       {tab === '配置与同步' && (
-        <DeviceContent device={device} targets={targets.filter((t) => t !== device)} />
+        <DeviceContent gemini={info.apps.some(a => a.id === 'gemini')} device={device} targets={targets.filter((t) => t !== device)} />
       )}
       {tab === '终端与文件' && (
         <Suspense fallback={<p>加载工具…</p>}>

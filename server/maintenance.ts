@@ -43,7 +43,7 @@ export async function maintenance(device: string, input: Record<string, unknown>
     rooms.some(
       (r) =>
         (input.component === 'cocell' ||
-          (r.agent === 'codex' ? 'codex' : 'claude') ===
+          (r.agent === 'claude-code' ? 'claude' : r.agent) ===
             (input.component === 'host' ? 'claude' : input.component)) &&
         (r.pending || (input.mode === 'now' && r.busy)),
     )

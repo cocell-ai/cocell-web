@@ -40,7 +40,7 @@ Web 发送下一轮前还会核对磁盘历史中最后一条用户或助手消�
 
 ### Gemini
 
-设备端使用 `host/gemini-acp`，需要 Linux、可访问的同用户 /proc、支持抽象 Unix 套接字的 Node.js 22.18+ 和 Gemini CLI。Web 与设备端脚本需要配套更新。直接注册 `gemini --acp` 无法响应 CoCell 的占用检查，Web 会拒绝发送。
+设备端使用 `host/gemini-acp`，需要 Linux、可访问的同用户 /proc、支持抽象 Unix 套接字的 Node.js 22.18+ 和 Gemini CLI。受管 CLI 打包时校验并内置代理，升级代理后须同步更新设备 CLI 并重启 Connector。手工注册时需保持代理与 Web 兼容。直接注册 `gemini --acp` 无法响应 CoCell 的占用检查，Web 会拒绝发送。
 
 1. 浏览列表仍使用 `gemini --list-sessions`。由于 `session/load` 可能写文件，加载旧会话前先检查占用并加锁。新建会话在获得 UUID 后加锁。
 2. 同一 Linux 网络命名空间内的 CoCell 实例按用户和 UUID 互斥。锁随设备端代理进程退出而消失。检查同用户 Gemini 进程时，优先识别启动参数里的完整恢复 UUID。无法从参数判断时，按同一工作目录保守拦截，可能影响同目录的其他对话。

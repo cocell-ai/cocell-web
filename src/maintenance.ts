@@ -1,5 +1,5 @@
 import { api } from './api';
-export const names = { cocell: 'CoCell', codex: 'Codex', claude: 'Claude Code', host: 'Claude App Server' };
+export const names = { cocell: 'CoCell', codex: 'Codex', claude: 'Claude Code', host: 'Claude App Server', gemini: 'Gemini CLI' };
 export type Component = keyof typeof names;
 export const components = Object.keys(names) as Component[];
 export const actions = {
@@ -44,6 +44,7 @@ export type App = {
   id: Component;
   version: string;
   automatic: boolean;
+  managed?: boolean;
   previous?: string;
   service: { state: string; enabled: boolean; pid: number; started: string; memory: number };
   sessions: { id: string; busy: boolean; pending: boolean }[] | null;

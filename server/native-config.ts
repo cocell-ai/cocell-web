@@ -1,6 +1,12 @@
+import { claudeAdapter } from './native-claude.ts';
+import { codexAdapter } from './native-codex.ts';
+import { listGeminiSessions } from './gemini-sessions.ts';
+import { geminiAdapter } from './native-gemini.ts';
+
 const commands = new Map([
-  ['codex', 'codex-app-server'],
-  ['claude-code', 'claude-app-server'],
+  ['codex', { command: 'codex-app-server', adapter: codexAdapter }],
+  ['claude-code', { command: 'claude-app-server', adapter: claudeAdapter }],
+  ['gemini', { command: 'gemini-acp', adapter: geminiAdapter, list: listGeminiSessions }],
 ]);
 
 function configuration() {
@@ -29,7 +35,7 @@ export function discoverManaged(rows: {id:string; commands?: string[]}[]) {
   managed.clear();
   for (const row of rows) {
     if (!row.commands?.includes('cocell-manager')) continue;
-    managed.set(row.id, [...commands].filter(([,cmd]) => row.commands!.includes(cmd)).map(([name])=>name));
+    managed.set(row.id, [...commands].filter(([, { command }]) => row.commands!.includes(command)).map(([name])=>name));
   }
 }
 export function nativeAgents(target: string) {

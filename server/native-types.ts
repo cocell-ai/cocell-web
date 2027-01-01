@@ -11,7 +11,8 @@ export interface NativeHooks {
 
 export type HistoryHooks = Pick<NativeHooks, 'prompt' | 'receipt' | 'update'>;
 export interface NativeAdapter {
-  read(params: { sessionId: string; cwd: string; cursor?: string }, output: HistoryHooks,
+  // Omit when loading a session would modify native history.
+  read?(params: { sessionId: string; cwd: string; cursor?: string }, output: HistoryHooks,
     signal: AbortSignal): Promise<{ active: boolean; next?: string; anchor?: string }>;
   request(method: string, params: any, signal?: AbortSignal): Promise<any>;
   notify(method: string, params: any): Promise<void>;

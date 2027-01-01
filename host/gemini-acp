@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const args = process.argv.slice(2);
+if (args.length) {
+  if (args.length !== 2 || args[0] !== '--list-sessions' || !isAbsolute(args[1])) process.exit(2);
+  const list = spawn('gemini', ['--list-sessions'], { cwd: args[1], stdio: 'inherit' });
+  const [code] = await once(list, 'exit');
+  process.exit(code ?? 1);
+}
+
+// Gemini ACP has no writer lock. Hold one per session across CoCell workers.
+// Linux abstract sockets disappear on process exit, including after a crash.
+const sessions = new Map();
+const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+const root = join(process.env.GEMINI_CLI_HOME || homedir(), '.gemini');
+function transcript(cwd, id) {
+  const projects = JSON.parse(readFileSync(join(root, 'projects.json'), 'utf8')).projects;
+  const project = projects[cwd];
+  if (!project || project === '..' || basename(project) !== project) throw Error();
+  const dir = join(root, 'tmp', project, 'chats');
+  const matches = readdirSync(dir).filter(name => {
+    if (!name.startsWith('session-') || !name.endsWith('-' + id.slice(0, 8) + '.jsonl')) return false;
+    // The short suffix can collide. Verify the UUID in the header only.
+    const fd = openSync(join(dir, name), 'r');
+    try {
+      const buf = Buffer.alloc(256);
+      const header = buf.toString('utf8', 0, readSync(fd, buf));
+      return /^\{"sessionId":"([^"]+)"/.exec(header)?.[1] === id;
+    } finally { closeSync(fd); }
+  });
+  if (matches.length !== 1) throw Error();
+  return join(dir, matches[0]);
+}
+function version(path) {
+  return statSync(path, { bigint: true });
+}
+function changed({ path, stamp }) {
+  const current = version(path);
+  if (stamp.dev !== current.dev || stamp.ino !== current.ino) return true;
+  const appended = Number(current.size - stamp.size);
+  if (!appended) return current.mtimeNs !== stamp.mtimeNs;
+  // Both tested CLIs can append a summary during --list-sessions.
+  // Accept only that metadata, never a message, patch or rewrite.
+  if (appended < 0 || appended > 65536) return true;
+  const data = Buffer.alloc(appended);
+  const fd = openSync(path, 'r');
+  try {
+    if (readSync(fd, data, 0, appended, stamp.size) !== appended) return true;
+    return data.toString().trimEnd().split('\n').some(line => {
+      const row = JSON.parse(line);
+      return Object.keys(row).length !== 1 || typeof row.$set?.summary !== 'string' ||
+        Object.keys(row.$set).some(k => k !== 'summary' && k !== 'memoryScratchpad');
+    });
+  } finally { closeSync(fd); }
+}
+
+// A launcher and its re-exec can both appear. Our own ACP workers are
+// covered by the session lock. Do not log command lines or read environments.
+process.title = 'cocell-gemini';
+function managed(pid) {
+  for (let i = 0; i < 4 && pid; i++) {
+    const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
+    if (stat.includes('(cocell-gemini)')) return true;
+    pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+  }
+  return false;
+}
+function otherWriter(cwd, id) {
+  for (const pid of readdirSync('/proc')) {
+    if (!/^\d+$/.test(pid)) continue;
+    const proc = '/proc/' + pid;
+    try {
+      if (statSync(proc).uid !== process.getuid()) continue;
+      if (!/^(node|gemini)/i.test(readFileSync(proc + '/comm', 'utf8'))) continue;
+      const argv = readFileSync(proc + '/cmdline', 'utf8').split('\0');
+      const entry = argv.find(a => a && !a.startsWith('-') && basename(a) !== 'node');
+      if (!entry || !/^gemini(\.js)?$/.test(basename(entry)) || argv.includes('--list-sessions')) continue;
+      if (argv.includes('--acp') && managed(pid)) continue;
+      const index = argv.findIndex(a => a === '--resume' || a === '-r');
+      const resume = index < 0 ? argv.find(a => a.startsWith('--resume='))?.slice(9) : argv[index + 1];
+      if (resume && uuid.test(resume)) {
+        if (resume === id) return 'busy';
+      } else if (realpathSync(proc + '/cwd') === cwd) return 'project';
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+    }
+  }
+  return false;
+}
+
+async function guard({ action, cwd, sessionId: id }) {
+  if (!uuid.test(id)) throw Error();
+  const session = sessions.get(id);
+  if (action === 'release') {
+    session?.lock.close();
+    sessions.delete(id);
+  } else if (action === 'acquire') {
+    if (session) return 'busy';
+    cwd = realpathSync(cwd);
+    const conflict = otherWriter(cwd, id);
+    if (conflict) return conflict;
+    const path = transcript(cwd, id);
+    const stamp = version(path);
+    const lock = createServer(socket => socket.destroy());
+    lock.listen('\0cocell-gemini-' + process.getuid() + '-' + id);
+    await once(lock, 'listening');
+    sessions.set(id, { cwd, path, stamp, lock });
+  } else if (action === 'record') {
+    session.stamp = version(session.path);
+  } else if (action === 'check') {
+    const conflict = otherWriter(session.cwd, id);
+    if (conflict) return conflict;
+    if (changed(session)) return 'stale';
+  } else throw Error();
+  return 'ok';
+}
+
+const child = spawn('gemini', ['--acp'], { stdio: ['pipe', 'pipe', 'inherit'] });
+child.on('close', code => process.exit(code ?? 1));
+child.stdin.on('error', () => process.exit(1));
+async function forward(input, output, requests) {
+  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+    if (requests && line.includes('"cocell/guard"')) {
+      const msg = JSON.parse(line);
+      if (msg.method === 'cocell/guard') {
+        const result = await guard(msg.params).catch(e => e.code === 'EADDRINUSE' ? 'busy' : 'unknown');
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
+        continue;
+      }
+    }
+    if (!output.write(line + '\n')) await once(output, 'drain');
+  }
+  output.end();
+}
+await Promise.all([forward(process.stdin, child.stdin, true), forward(child.stdout, process.stdout, false)]);

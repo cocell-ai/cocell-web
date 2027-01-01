@@ -1,3 +1,4 @@
+import { NativeSessionInUse } from './problem.ts';
 import { modelSettings, selectSetting, speedSetting, type ModelChoice } from '../shared.ts';
 import { asyncPrompt } from './async-prompts.ts';
 import { codexRequest } from './native-questions.ts';
@@ -130,9 +131,18 @@ function codexRenderer(hooks: HistoryHooks) {
   return { item, replay, update, childStatus, streamed, activity, asyncItems, compactions, parentByChild };
 }
 
+function checkWriter(error: any): never {
+  if (error?.data?.reason === 'thread_active_writer' ||
+      /\bthread [\w-]+ already has an active writer\b/i.test(error?.message ?? ''))
+    throw new NativeSessionInUse('Codex');
+  throw error;
+}
+
 // Translate Codex app-server events into the chat backend's session events.
 export function codexAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter {
   const { item, replay, update, childStatus, streamed, activity, asyncItems, compactions, parentByChild } = codexRenderer(hooks);
+  const write = (method: string, params: object, signal?: AbortSignal) =>
+    rpc.request(method, params, signal).catch(checkWriter);
   const turns = new Map<string, string>();
   const pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   const requests = new Map<string | number, AbortController>();
@@ -322,10 +332,9 @@ export function codexAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter 
           let response: any;
           let readOnly = false;
           try {
-            response = await rpc.request('thread/resume', { threadId: params.sessionId, cwd: params.cwd }, signal);
-          } catch (error: any) {
-            if (error?.data?.reason !== 'thread_active_writer' &&
-                !/\bthread [\w-]+ already has an active writer\b/i.test(error?.message ?? '')) throw error;
+            response = await write('thread/resume', { threadId: params.sessionId, cwd: params.cwd }, signal);
+          } catch (error) {
+            if (!(error instanceof NativeSessionInUse)) throw error;
             const snapshot: any = await rpc.request('thread/read', { threadId: params.sessionId, includeTurns: true }, signal);
             if (snapshot.thread.cwd !== params.cwd) throw new Error('Conversation directory changed');
             response = snapshot;
@@ -396,10 +405,10 @@ export function codexAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter 
           const input = promptInput(params.prompt);
           const turnId = turns.get(id);
           if (turnId) {
-            await rpc.request('turn/steer', { threadId: id, expectedTurnId: turnId, input }, signal);
+            await write('turn/steer', { threadId: id, expectedTurnId: turnId, input }, signal);
           } else {
             if (pending.has(id)) throw Object.assign(Error('Turn starting'), { code: -32002 });
-            await rpc.request('turn/start', { threadId: id, input }, signal);
+            await write('turn/start', { threadId: id, input }, signal);
           }
           return {};
         }
@@ -407,7 +416,7 @@ export function codexAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter 
           const turnId = turns.get(params.sessionId);
           if (!turnId) return { outcome: 'promptRequired', reason: 'noRunningTurn' };
           try {
-            await rpc.request(
+            await write(
               'turn/steer',
               { threadId: params.sessionId, expectedTurnId: turnId, input: promptInput(params.prompt) },
               signal,
@@ -419,6 +428,7 @@ export function codexAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter 
           }
           return { outcome: 'injected' };
         }
+        case '_session/beginPrompt':
         case 'session/prompt': {
           const id = params.sessionId;
           if (pending.has(id)) throw new Error('A turn is already in progress');
@@ -436,8 +446,8 @@ export function codexAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter 
           try {
             const compact = input.length === 1 && input[0].type === 'text' && input[0].text === '/compact';
             const started: any = compact
-              ? await rpc.request('thread/compact/start', { threadId: id }, signal)
-              : await rpc.request('turn/start', { threadId: id, input }, signal);
+              ? await write('thread/compact/start', { threadId: id }, signal)
+              : await write('turn/start', { threadId: id, input }, signal);
             if (pending.has(id) && started.turn?.id) {
               turns.set(id, started.turn.id);
               if (cancelRequested.delete(id))
@@ -448,7 +458,7 @@ export function codexAdapter(rpc: NativeRpc, hooks: NativeHooks): NativeAdapter 
             cancelRequested.delete(id);
             throw error;
           }
-          return result;
+          return method === '_session/beginPrompt' ? { completion: result } : result;
         }
         case 'session/close':
           await rpc.request('thread/unsubscribe', { threadId: params.sessionId }, signal);

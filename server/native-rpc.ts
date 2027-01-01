@@ -118,8 +118,8 @@ export class NativeRpc {
     this.write({ method, params });
   }
 
-  async request<T>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
-    const deadline = AbortSignal.any([this.signal, AbortSignal.timeout(30000), ...(signal ? [signal] : [])]);
+  async request<T>(method: string, params: unknown, signal?: AbortSignal, timeoutMs = 30000): Promise<T> {
+    const deadline = AbortSignal.any([this.signal, AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
     deadline.throwIfAborted();
     if (this.ws?.readyState === WebSocket.CONNECTING) {
       await once(this.ws, 'open', { signal: deadline });

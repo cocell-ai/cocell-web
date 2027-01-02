@@ -19,7 +19,7 @@ function Shell({ device }: { device: string }) {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(element);
-    const socket = new WebSocket('wss://' + location.host + '/api/terminal/' + encodeURIComponent(device));
+    const socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/terminal/' + encodeURIComponent(device));
     socket.binaryType = 'arraybuffer';
     function send(data: object) {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));

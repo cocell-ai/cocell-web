@@ -5,6 +5,8 @@ import { runDir } from './chat-paths.mjs';
 const mode = process.env.COCELL_WEB_MODE ?? 'collaborative';
 if (mode !== 'local' && mode !== 'collaborative') throw Error('Expected COCELL_WEB_MODE=local|collaborative');
 export const localMode = mode === 'local';
+export const insecure = !localMode && process.env.COCELL_INSECURE === 'true';
+if (insecure) console.error('Warning: Web login credentials and terminal data may travel in plaintext.');
 export const webToken = localMode ? undefined : process.env.COCELL_WEB_TOKEN;
 if (!localMode && (!webToken || webToken.length < 16))
   throw Error('Set COCELL_WEB_TOKEN (at least 16 characters)');

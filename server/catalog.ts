@@ -1,7 +1,7 @@
 import { api, inspectProject, listDeviceProjects, listDevices, listProjects, type DeviceInfo, type ProjectInfo } from '@cocell/cli/api';
 import type { DeviceStatus, Project } from '../shared.ts';
 import { discoverManaged, nativeAgents } from './native-config.ts';
-import { localMode, socketPath } from './mode.ts';
+import { insecure, localMode, socketPath } from './mode.ts';
 
 let catalog = new Map<string, ProjectInfo>();
 let workspaces = new Map<string, { cwd: string; capabilities?: ProjectInfo['capabilities'] }>();
@@ -27,6 +27,9 @@ async function discover() {
         api<DeviceInfo[]>('devices', 'GET', undefined, AbortSignal.timeout(2500))
           .then((items) => items.filter((item) => !item.revokedAt)).catch(() => undefined),
     ]);
+    if (insecure) {
+      for (const item of items) if (item.capabilities) delete item.capabilities.ports;
+    }
     if (discoveredDevices) discoverManaged(discoveredDevices);
     catalog = new Map(items.map((item) => [item.device + '/' + item.project, item]));
     workspaces = new Map();

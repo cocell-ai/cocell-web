@@ -7,10 +7,10 @@ import { pipeline } from 'node:stream/promises';
 import { ApiError, openProjectDirectory, openProjectFile, proxyProjectService } from '@cocell/cli/api';
 import { filePreviewType, localService } from '../shared.ts';
 import { projectAt } from './catalog.ts';
-import { localMode, socketPath, webToken } from './mode.ts';
+import { insecure, localMode, socketPath, webToken } from './mode.ts';
 import { Problem } from './problem.ts';
 
-const origin = !localMode && process.env.COCELL_WEB_ORIGIN ? new URL(process.env.COCELL_WEB_ORIGIN) : null;
+const origin = !localMode && !insecure && process.env.COCELL_WEB_ORIGIN ? new URL(process.env.COCELL_WEB_ORIGIN) : null;
 if (origin && origin.protocol !== 'https:') throw new Error('Web previews require HTTPS');
 const cookie = localMode ? 'cocell_preview' : '__Host-cocell_preview';
 const key = webToken ?? randomBytes(32);
@@ -82,6 +82,7 @@ export function formSource() {
 }
 
 export function launch(target: string, port: number, mainOrigin: string) {
+  if (insecure) throw new Problem('明文连接已关闭端口预览', 403);
   const suffix = localMode ? `localhost:${localPort}` : origin?.host;
   if (!suffix) throw new Problem('尚未配置独立预览域名');
   if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 40000 || port === 44772)

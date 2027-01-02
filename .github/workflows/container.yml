@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: cocell-ai/cocell
-          ref: a1d2881ad0bd0934f3664b52078a49977a6c28de
+          ref: 67f078d25668dcbef1f931c09dff621854f7ad0e
           path: co-cell
           persist-credentials: false
 

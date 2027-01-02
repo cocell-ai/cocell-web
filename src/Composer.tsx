@@ -6,7 +6,7 @@ import { X, ListPlus, FileText, Sparkles } from 'lucide-react';
 import { ArrowUp, LoaderCircle, Square } from 'lucide-react';
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import type { SessionConfigOption } from '@cocell/acp-chat';
-import { api, ApiError } from './api';
+import { api, ApiError, requestUuid } from './api';
 import { modelSettings, speedSetting, type ModelChoice, type Entry, type ModelPreferences, type State } from '../shared';
 import { deviceOf } from './AgentPicker';
 type Scope = Pick<Entry, 'target' | 'agent'>;
@@ -145,7 +145,7 @@ export function Composer({
       preferences:preferences(entry),
       configOptions:Array.from(draftSettings.current,([configId,value])=>({configId,value})),
     } : enqueue ? {id,text} : {id,text,images:images.length?images:undefined,file};
-    const requestId = globalThis.crypto?.randomUUID?.();
+    const requestId = requestUuid();
     const attempt = previous ?? {requestId,action:!id?'new':enqueue?'queue':'send',
       payload,draft,text,images,file,at:Date.now()};
     try {

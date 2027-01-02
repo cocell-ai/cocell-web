@@ -1,0 +1,128 @@
+# In a dedicated directory, set COCELL_DOMAIN=chat.example.com in .env, point DNS
+# here and allow TCP 80/443. Run docker compose up -d, then read data/credentials/web-token
+# privately to sign in. Pair devices with cocell connector --server wss://chat.example.com --pair.
+# On a trusted LAN, set COCELL_INSECURE=true instead of a domain (Docker Compose 2.24.4+).
+# Only HTTP is exposed in this mode. Use http://SERVER_IP:7320 and pair with
+# cocell connector --server ws://SERVER_IP:7320 --pair --insecure. Credentials travel in plaintext.
+# To bind a specific LAN interface set COCELL_LAN_BIND=SERVER_IP:7320.
+# Keep ./data on local disk. Stop the stack before backing up the whole directory.
+x-core-image: &core-image ${COCELL_CORE_IMAGE:-ghcr.io/cocell-ai/cocell:latest}
+x-app: &app
+  restart: unless-stopped
+  # Both applications bind only to loopback, including the Web to Core WebSocket.
+  network_mode: service:gateway
+  depends_on:
+    gateway:
+      condition: service_started
+      restart: true
+  entrypoint: ["/bin/sh", "-ec"]
+
+services:
+  init:
+    image: *core-image
+    user: "0:0"
+    network_mode: none
+    environment:
+      COCELL_DOMAIN: ${COCELL_DOMAIN:-}
+      COCELL_INSECURE: ${COCELL_INSECURE:-false}
+    volumes:
+      - ./data/core:/state/core
+      - ./data/web:/state/web
+      - ./data/credentials:/state/credentials
+    entrypoint: ["node", "-e"]
+    command:
+      - |
+        if (process.env.COCELL_INSECURE !== 'true' && !process.env.COCELL_DOMAIN)
+          throw Error('Set COCELL_DOMAIN or explicitly allow trusted LAN access with COCELL_INSECURE=true');
+        const fs = require('node:fs');
+        for (const dir of ['/state/core', '/state/web', '/state/credentials']) {
+          fs.chownSync(dir, 1000, 1000);
+          fs.chmodSync(dir, 0o700);
+        }
+        process.setgid(1000);
+        process.setuid(1000);
+        const path = '/state/credentials/web-token';
+        if (!fs.existsSync(path)) {
+          fs.writeFileSync(path, require('node:crypto').randomBytes(32).toString('hex') + '\n',
+            { flag: 'wx', mode: 0o600 });
+        }
+        const stat = fs.lstatSync(path);
+        if (!stat.isFile() || stat.uid !== 1000 || stat.mode & 0o077 ||
+            !/^[!-~]{16,}\n?$/.test(fs.readFileSync(path, 'utf8'))) throw Error('Invalid web-token or permissions');
+
+  # Only the selected gateway publishes ports. The templates are inactive by default.
+  gateway-insecure-false:
+    profiles: [template]
+    image: caddy:2-alpine
+    environment:
+      SITE: https://${COCELL_DOMAIN:-}
+    ports:
+      - "${COCELL_HTTP_BIND:-80}:80"
+      - "${COCELL_HTTPS_BIND:-443}:443"
+
+  gateway-insecure-true:
+    profiles: [template]
+    image: caddy:2-alpine
+    environment:
+      SITE: http://:80
+    ports:
+      - "${COCELL_LAN_BIND:-7320}:80"
+
+  gateway:
+    extends:
+      service: gateway-insecure-${COCELL_INSECURE:-false}
+    profiles: !override []
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ./data/caddy:/data
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+
+  core:
+    <<: *app
+    image: *core-image
+    command:
+      - |
+        export COCELL_WEB_TOKEN="$$(cat /credentials/web-token)"
+        if [ "$$COCELL_INSECURE" != true ] && [ -z "$$COCELL_PAIRING_WEB_ORIGIN" ]; then
+          export COCELL_PAIRING_WEB_ORIGIN="https://$$COCELL_DOMAIN"
+        fi
+        exec cocell serve
+    environment:
+      COCELL_DATABASE_URL: sqlite:///data/core.sqlite
+      COCELL_INSECURE: ${COCELL_INSECURE:-false}
+      COCELL_DOMAIN: ${COCELL_DOMAIN:-}
+      COCELL_PAIRING_WEB_ORIGIN: ${COCELL_PAIRING_WEB_ORIGIN:-}
+    volumes:
+      - ./data/core:/data
+      - ./data/credentials:/credentials:ro
+
+  web:
+    <<: *app
+    image: ${COCELL_WEB_IMAGE:-ghcr.io/cocell-ai/cocell-web:latest}
+    command: ['export COCELL_WEB_TOKEN="$$(cat /credentials/web-token)" && exec node server/index.ts']
+    environment:
+      COCELL_WEB_DATABASE_URL: sqlite:///data/web.sqlite
+      COCELL_INSECURE: ${COCELL_INSECURE:-false}
+    volumes:
+      - ./data/web:/data
+      - ./data/credentials:/credentials:ro
+
+configs:
+  caddyfile:
+    content: |
+      {
+        admin off
+      }
+      {$$SITE} {
+        @core path /v1/* /register/* /attach/*
+        reverse_proxy @core 127.0.0.1:7310 {
+          header_up -Cookie
+          header_down -Set-Cookie
+        }
+        reverse_proxy 127.0.0.1:7320
+      }

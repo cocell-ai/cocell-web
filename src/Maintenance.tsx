@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef, lazy, Suspense } from 'react';
+import { requestUuid } from './api';
 import { RefreshCw, Clock3, Cpu, CircleCheck, ChevronRight, ArrowUpCircle } from 'lucide-react';
 import {
   actions,
@@ -207,7 +208,7 @@ export function ConfirmJob({
   const [results, setResults] = useState<Record<string, Job | string>>({});
   const [started, start] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [ids] = useState(() => new Map(devices.map((d) => [d, crypto.randomUUID()])));
+  const [ids] = useState(() => new Map(devices.map((d) => [d, requestUuid()])));
   const mutable = ['install', 'update'].includes(action);
   const accounts = Object.entries(info)
     .map(([d, item]) => ({ d, v: item.apps.find((x) => x.id === component)?.version }))

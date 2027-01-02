@@ -8,8 +8,8 @@ import { sendOnce } from './send-once.ts';
 import { detail } from './compact.ts';
 import { encodedJSON } from './response-encoding.ts';
 import { projects, devices, refresh, discoveryError } from './catalog.ts';
-import { openDatabase, webLogins } from './storage.ts';
-import { core, localMode, webToken } from './mode.ts';
+import { webLogins } from './storage.ts';
+import { core, insecure, localMode, webToken } from './mode.ts';
 import { chatDevice, targetDevice } from './chat-address.ts';
 import { assetEncoding, assetCacheControl, gzipCached } from './static-assets.ts';
 import { chatAction, chatEvents, chatHistory, recentPage, refreshChat } from './chat.ts';
@@ -20,8 +20,7 @@ import { deviceWorkspaceScope, type RecentPage } from '../shared.ts';
 
 
 const hash = (s: string) => createHash('sha256').update(s).digest();
-const database = webToken || process.env.COCELL_WEB_DATABASE_URL ? openDatabase() : undefined;
-const logins = webToken && database ? await webLogins(database, hash('cocell-web/key/' + webToken).toString('hex')) : undefined;
+const logins = webToken ? await webLogins(hash('cocell-web/key/' + webToken).toString('hex')) : undefined;
 const digest = (value: string) => hash('cocell-web/session/' + value).toString('hex');
 // Refresh the browser cookie on page visits. Server-side logins have no time limit.
 const cookieLifetime = 400 * 24 * 60 * 60;
@@ -74,7 +73,18 @@ async function refreshIfOffline(device: string | undefined) {
     await refreshChat();
 }
 
+function browserOrigin(req: IncomingMessage) {
+  const protocol = req.headers['x-forwarded-proto'];
+  const https = protocol === 'https' || protocol === 'wss';
+  if (!https && !insecure && !localMode) {
+    const remote = req.socket.remoteAddress;
+    if (protocol || (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1')) return;
+  }
+  return (https ? 'https://' : 'http://') + req.headers.host;
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
+  if (!browserOrigin(req)) return json(res, { error: '需要 HTTPS 连接' }, 403);
   if (isPreview(req)) return preview(req, res);
   const source = localMode ? localOrigin(req) : undefined;
   if (localMode && (!source || (req.headers.origin !== undefined && req.headers.origin !== source)))
@@ -131,7 +141,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, {}, 415);
   if (
     ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'] || '') ||
-    (!localMode && req.headers.origin && URL.parse(req.headers.origin)?.host !== req.headers.host)
+    (!localMode && req.headers.origin && req.headers.origin !== browserOrigin(req))
   )
     return json(res, {}, 403);
   const session = req.headers.cookie
@@ -329,7 +339,8 @@ server.on('upgrade', (req, socket, head) => {
     void preview(req, socket, head);
   }
   else if (socket instanceof Socket && !localMode && logins && req.headers.host &&
-    req.headers.origin === 'https://' + req.headers.host &&
+    req.headers.origin && req.headers.origin === browserOrigin(req) &&
+    (insecure || req.headers.origin.startsWith('https://')) &&
     /^\/api\/terminal\/[\w.-]+$/.test(req.url ?? '')) {
     socket.on('error', () => socket.destroy());
     const token = req.headers.cookie?.split(/; */).find(s => s.startsWith('cocell_session='))?.slice(15);

@@ -101,6 +101,9 @@ function Login({ done }: { done: () => void }) {
       <form onSubmit={login}>
         <Brand />
         <h1>登录工作区</h1>
+        {location.protocol === 'http:' && !window.isSecureContext && (
+          <p role="alert">当前使用明文连接，令牌和会话内容可能被截获。请仅在可信网络中登录。</p>
+        )}
         <label htmlFor="token">访问令牌</label>
         <div className="search">
           <KeyRound />
